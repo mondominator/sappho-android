@@ -1,0 +1,17 @@
+{
+  "year": 2026,
+  "window": { "opens": "2026-12-01", "closes": "2027-01-07", "open": true },
+  "eligible": true,
+  "since": null,
+  "totalSeconds": 4000,
+  "booksFinished": 0,
+  "booksStarted": 0,
+  "longestFinished": null,
+  "topBooks": [],
+  "topAuthor": null,
+  "topGenre": null,
+  "listenerType": null,
+  "peakHour": null,
+  "biggestDay": null,
+  "longestStreakDays": 0
+}

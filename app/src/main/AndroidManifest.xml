@@ -51,6 +51,25 @@
             </intent-filter>
         </activity>
 
+        <!-- Wrap: year-end story -->
+        <activity
+            android:name=".presentation.wrap.WrapStoryActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Sappho"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize" />
+
+        <!-- Wrap: shares the summary card image -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.wrapshare"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/wrap_share_paths" />
+        </provider>
+
         <!-- Player Activity -->
         <activity
             android:name=".presentation.player.PlayerActivity"

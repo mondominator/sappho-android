@@ -1,0 +1,21 @@
+{
+  "year": 2026,
+  "window": { "opens": "2026-12-01", "closes": "2027-01-07", "open": true },
+  "eligible": true,
+  "since": "2026-10-14",
+  "totalSeconds": 61200,
+  "booksFinished": 0,
+  "booksStarted": 3,
+  "longestFinished": null,
+  "topBooks": [
+    { "id": 31, "title": "Piranesi", "author": "Susanna Clarke", "seconds": 30000 },
+    { "id": 32, "title": "Circe", "author": "Madeline Miller", "seconds": 20000 },
+    { "id": 33, "title": "Dune", "author": "Frank Herbert", "seconds": 11200 }
+  ],
+  "topAuthor": { "name": "Susanna Clarke", "seconds": 30000, "bookCount": 1 },
+  "topGenre": null,
+  "listenerType": "evening",
+  "peakHour": 19,
+  "biggestDay": null,
+  "longestStreakDays": 1
+}

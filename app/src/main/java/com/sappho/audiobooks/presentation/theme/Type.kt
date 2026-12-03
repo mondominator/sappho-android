@@ -168,3 +168,12 @@ val Typography = Typography(
 //   labelLarge  (14sp) - Button labels, emphasized metadata
 //   labelMedium (12sp) - Timestamps, durations, metadata
 //   labelSmall  (11sp) - Captions, hints, small badges
+
+/** Wrap story hero number ("312 hours"): bigger than displayLarge, tight tracking. */
+val WrapHeroTextStyle = TextStyle(
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.Bold,
+    fontSize = 60.sp,
+    lineHeight = 64.sp,
+    letterSpacing = (-1).sp
+)

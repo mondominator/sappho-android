@@ -1,0 +1,23 @@
+{
+  "year": 2026,
+  "window": { "opens": "2026-12-01", "closes": "2027-01-07", "open": true },
+  "eligible": true,
+  "since": "2026-01-02",
+  "totalSeconds": 5403600,
+  "booksFinished": 112,
+  "booksStarted": 41,
+  "longestFinished": { "id": 21, "title": "The Complete Chronicles of the Wandering Lighthouse Keeper and Her Seven Impossible Voyages", "author": "Anna-Maria Featherstonehaugh-Villalobos", "durationSeconds": 241200 },
+  "topBooks": [
+    { "id": 21, "title": "The Complete Chronicles of the Wandering Lighthouse Keeper and Her Seven Impossible Voyages", "author": "Anna-Maria Featherstonehaugh-Villalobos", "seconds": 241200 },
+    { "id": 22, "title": "A Very Long Subtitle: Being an Account of Everything That Happened Before Breakfast", "author": "Bartholomew Q. Longname III", "seconds": 180000 },
+    { "id": 23, "title": "It", "author": "Stephen King", "seconds": 160000 },
+    { "id": 24, "title": "Untranslatable Words for Weather in Forty Two Northern Languages", "author": null, "seconds": 100000 },
+    { "id": 25, "title": "Short", "author": "", "seconds": 90000 }
+  ],
+  "topAuthor": { "name": "Anna-Maria Featherstonehaugh-Villalobos", "seconds": 900000, "bookCount": 14 },
+  "topGenre": { "name": "Science Fiction & Fantasy Adventure", "seconds": 1400000 },
+  "listenerType": "early_bird",
+  "peakHour": 6,
+  "biggestDay": { "date": "2026-12-25", "seconds": 61200 },
+  "longestStreakDays": 211
+}

@@ -50,9 +50,11 @@ fun ProfileScreen(
     onSettingsClick: () -> Unit = {},
     onAvatarChanged: () -> Unit = {},
     onBookClick: (Int) -> Unit = {},
-    viewModel: ProfileViewModel = hiltViewModel()
+    viewModel: ProfileViewModel = hiltViewModel(),
+    wrapViewModel: com.sappho.audiobooks.presentation.wrap.WrapViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
+    val wrapState by wrapViewModel.state.collectAsStateWithLifecycle()
     val user by viewModel.user.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -442,6 +444,20 @@ fun ProfileScreen(
                 }
 
                 Spacer(modifier = Modifier.height(Spacing.XL))
+
+                // ===== WRAP (year-end story) =====
+                val wrap = wrapState.wrap
+                if (wrapState.showProfileEntry && wrap != null) {
+                    com.sappho.audiobooks.presentation.wrap.WrapProfileEntry(
+                        year = wrap.year,
+                        onOpen = {
+                            context.startActivity(
+                                com.sappho.audiobooks.presentation.wrap.WrapStoryActivity.intent(context, wrap)
+                            )
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(Spacing.XL))
+                }
 
                 // ===== ACCOUNT SECTION =====
                 SectionTitle("Account")

@@ -181,3 +181,28 @@ val LegacyPurple = Color(0xFF8B5CF6)  // Purple/violet
 val LegacyPurpleLight = Color(0xFFA78BFA)  // Light purple
 val LegacyOrange = Color(0xFFF97316)  // Audible orange
 val LegacyWhite = Color(0xFFE5E7EB)  // Off-white text
+
+// -----------------------------------------------------------------------------
+// Wrap (year-end story): one full-bleed palette per card, from the approved mockup
+// -----------------------------------------------------------------------------
+val WrapIntroBackground = Color(0xFF26215C)
+val WrapIntroText = Color(0xFFEEEDFE)
+val WrapIntroSecondary = Color(0xFFAFA9EC)
+val WrapTimeBackground = Color(0xFF04342C)
+val WrapTimeText = Color(0xFFE1F5EE)
+val WrapTimeSecondary = Color(0xFF9FE1CB)
+val WrapFinishedBackground = Color(0xFF4A1B0C)
+val WrapFinishedText = Color(0xFFFAECE7)
+val WrapFinishedSecondary = Color(0xFFF5C4B3)
+val WrapBookBackground = Color(0xFF412402)
+val WrapBookText = Color(0xFFFAEEDA)
+val WrapBookSecondary = Color(0xFFFAC775)
+val WrapTopBooksBackground = Color(0xFF2C2C2A)
+val WrapTopBooksText = Color(0xFFF1EFE8)
+val WrapTopBooksSecondary = Color(0xFFB4B2A9)
+val WrapAuthorBackground = Color(0xFF4B1528)
+val WrapAuthorText = Color(0xFFFBEAF0)
+val WrapAuthorSecondary = Color(0xFFF4C0D1)
+val WrapHabitsBackground = Color(0xFF042C53)
+val WrapHabitsText = Color(0xFFE6F1FB)
+val WrapHabitsSecondary = Color(0xFFB5D4F4)
