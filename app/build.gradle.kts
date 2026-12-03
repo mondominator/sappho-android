@@ -153,7 +153,7 @@ dependencies {
     implementation("androidx.palette:palette-ktx:1.1.0")
 
     // DataStore (Preferences)
-    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.security:security-crypto:1.1.0")
 
     // Coroutines
