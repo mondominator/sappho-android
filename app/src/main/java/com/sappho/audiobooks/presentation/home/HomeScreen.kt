@@ -67,12 +67,18 @@ import com.sappho.audiobooks.util.HapticPatterns
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.presentation.theme.IconSize
 import com.sappho.audiobooks.presentation.theme.Spacing
+import com.sappho.audiobooks.presentation.wrap.WrapBanner
+import com.sappho.audiobooks.presentation.wrap.WrapStoryActivity
+import com.sappho.audiobooks.presentation.wrap.WrapViewModel
 
 @Composable
 fun HomeScreen(
     onAudiobookClick: (Int) -> Unit = {},
-    viewModel: HomeViewModel = hiltViewModel()
+    viewModel: HomeViewModel = hiltViewModel(),
+    wrapViewModel: WrapViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
+    val wrapState by wrapViewModel.state.collectAsStateWithLifecycle()
     val inProgress by viewModel.inProgress.collectAsStateWithLifecycle()
     val upNext by viewModel.upNext.collectAsStateWithLifecycle()
     val recentlyAdded by viewModel.recentlyAdded.collectAsStateWithLifecycle()
@@ -191,6 +197,19 @@ fun HomeScreen(
                 contentPadding = PaddingValues(vertical = Spacing.M),
                 verticalArrangement = Arrangement.spacedBy(Spacing.L)
             ) {
+                // Year-end story banner (December; any time for admins)
+                val wrap = wrapState.wrap
+                if (wrapState.showBanner && !isOffline && wrap != null) {
+                    item(key = "wrap_banner", contentType = "banner") {
+                        WrapBanner(
+                            year = wrap.year,
+                            onOpen = { context.startActivity(WrapStoryActivity.intent(context, wrap)) },
+                            onDismiss = { wrapViewModel.dismissBanner() },
+                            modifier = Modifier.padding(horizontal = Spacing.M)
+                        )
+                    }
+                }
+
                 // When offline - show Downloaded section prominently at top
             if (isOffline && downloadedBooks.isNotEmpty()) {
                 item(

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!--
+            Opens the Wrap story with a bundled fixture, no server needed:
+            adb shell am start -n com.sappho.audiobooks/.debug.WrapFixtureActivity -\-es fixture full
+            Fixtures: full, long, three, sparse (src/debug/assets/wrap).
+        -->
+        <activity
+            android:name=".debug.WrapFixtureActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <!-- Shows the Wrap Home banner and Profile entry, no server needed. -->
+        <activity
+            android:name=".debug.WrapEntriesPreviewActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Sappho" />
+    </application>
+</manifest>

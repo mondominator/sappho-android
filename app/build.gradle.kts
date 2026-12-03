@@ -14,8 +14,8 @@ android {
         applicationId = "com.sappho.audiobooks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 114
-        versionName = "0.9.96"
+        versionCode = 115
+        versionName = "0.9.97"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -149,6 +149,8 @@ dependencies {
 
     // Coil (Image Loading)
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // Palette (Wrap: book-of-the-year card colour from the cover)
+    implementation("androidx.palette:palette-ktx:1.1.0")
 
     // DataStore (Preferences)
     implementation("androidx.datastore:datastore-preferences:1.1.1")

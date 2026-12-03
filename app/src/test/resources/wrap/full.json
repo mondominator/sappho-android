@@ -1,0 +1,23 @@
+{
+  "year": 2026,
+  "window": { "opens": "2026-12-01", "closes": "2027-01-07", "open": true },
+  "eligible": true,
+  "since": "2026-03-20",
+  "totalSeconds": 1123200,
+  "booksFinished": 27,
+  "booksStarted": 9,
+  "longestFinished": { "id": 12, "title": "The Way of Kings", "author": "Brandon Sanderson", "durationSeconds": 162000 },
+  "topBooks": [
+    { "id": 3, "title": "Project Hail Mary", "author": "Andy Weir", "seconds": 75600 },
+    { "id": 4, "title": "Dune", "author": "Frank Herbert", "seconds": 64800 },
+    { "id": 5, "title": "Piranesi", "author": "Susanna Clarke", "seconds": 43200 },
+    { "id": 6, "title": "The Hobbit", "author": "J. R. R. Tolkien", "seconds": 39600 },
+    { "id": 7, "title": "Circe", "author": "Madeline Miller", "seconds": 36000 }
+  ],
+  "topAuthor": { "name": "Brandon Sanderson", "seconds": 208800, "bookCount": 6 },
+  "topGenre": { "name": "Fantasy", "seconds": 400000 },
+  "listenerType": "night_owl",
+  "peakHour": 22,
+  "biggestDay": { "date": "2026-08-09", "seconds": 25200 },
+  "longestStreakDays": 23
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wrap summary images shared from WrapStoryActivity (cacheDir/wrap only). -->
+<paths>
+    <cache-path name="wrap" path="wrap/" />
+</paths>

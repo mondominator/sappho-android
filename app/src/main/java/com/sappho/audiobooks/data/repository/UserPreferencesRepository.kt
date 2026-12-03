@@ -194,7 +194,18 @@ class UserPreferencesRepository @Inject constructor(
         return prefs.getBoolean(KEY_DATA_SAVER_STREAMING, DEFAULT_DATA_SAVER_STREAMING)
     }
 
+    // Wrap (year-end story): the Home banner's dismissal is remembered per year,
+    // so next December's banner shows again.
+    fun isWrapDismissed(year: Int): Boolean = prefs.getBoolean(wrapDismissedKey(year), false)
+
+    fun dismissWrap(year: Int) {
+        prefs.edit().putBoolean(wrapDismissedKey(year), true).apply()
+    }
+
+    private fun wrapDismissedKey(year: Int) = "$KEY_WRAP_DISMISSED_PREFIX$year"
+
     companion object {
+        private const val KEY_WRAP_DISMISSED_PREFIX = "wrapDismissed."
         private const val PREFS_NAME = "user_preferences"
         private const val KEY_SKIP_FORWARD = "skip_forward_seconds"
         private const val KEY_SKIP_BACKWARD = "skip_backward_seconds"

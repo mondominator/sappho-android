@@ -188,6 +188,13 @@ interface SapphoApi {
     @GET("api/profile/stats")
     suspend fun getProfileStats(): Response<UserStats>
 
+    /** Year-end story. 404 on servers older than 0.17.9. */
+    @GET("api/profile/wrap")
+    suspend fun getWrap(
+        @Query("year") year: Int? = null,
+        @Query("tz") tz: String
+    ): Response<Wrap>
+
     @PUT("api/profile")
     suspend fun updateProfile(@Body request: ProfileUpdateRequest): Response<User>
 
