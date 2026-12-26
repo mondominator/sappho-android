@@ -24,12 +24,12 @@ import org.robolectric.annotation.Config
 import java.util.Collections
 
 /**
- * The background check through the production clients, with two servers: it
- * stays with the account it started with, whatever happens meanwhile.
+ * Requests through the production clients, with two servers: each stays with
+ * the sign-in it started with, whatever happens meanwhile.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
-class BackgroundCheckAccountTest {
+class SignInSwitchTest {
 
     private data class SignIn(val server: String, val token: String?, val refresh: String?)
 
@@ -46,6 +46,8 @@ class BackgroundCheckAccountTest {
     @Volatile private var onCheck: () -> Unit = {}
     @Volatile private var onRefresh: () -> Unit = {}
     @Volatile private var refreshStatus = 200
+    @Volatile private var onReplay: () -> Unit = {}
+    @Volatile private var replayStatus = 200
 
     @Before
     fun setup() {
@@ -62,6 +64,9 @@ class BackgroundCheckAccountTest {
             (signedIn.refresh == firstArg<String>()).also {
                 if (it) signedIn = signedIn.copy(token = secondArg(), refresh = thirdArg())
             }
+        }
+        every { auth.clearRefusedToken(any()) } answers {
+            if (signedIn.refresh == firstArg<String>()) signedIn = signedIn.copy(token = null, refresh = null)
         }
         val context: Application = ApplicationProvider.getApplicationContext()
         val gson = NetworkModule.provideGson()
@@ -89,12 +94,12 @@ class BackgroundCheckAccountTest {
                     .setBody("""{"token":"new","refreshToken":"refresh-2"}""")
             }
             asked += "$name ${request.path} ${request.getHeader("Authorization")}"
-            onCheck()
-            return if (request.getHeader("Authorization") == "Bearer old") {
-                MockResponse().setResponseCode(401).setBody("{}")
-            } else {
-                MockResponse().setBody("[]")
+            if (request.getHeader("Authorization") == "Bearer old") {
+                onCheck()
+                return MockResponse().setResponseCode(401).setBody("{}")
             }
+            onReplay()
+            return MockResponse().setResponseCode(replayStatus).setBody("[]")
         }
     }
 
@@ -106,9 +111,87 @@ class BackgroundCheckAccountTest {
         }
     }
 
+    // The app's other requests, in front of the person
+
+    private fun request(): Int? = runBlocking {
+        try {
+            api.markNotificationRead(5).code()
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    private val theFirst = "first /api/notifications/5/read Bearer old"
+
+    @Test
+    fun `an ordinary request - an expired token is renewed`() {
+        assertThat(request()).isEqualTo(200)
+        assertThat(asked).containsExactly(
+            theFirst, "first refresh refresh-1", "first /api/notifications/5/read Bearer new"
+        ).inOrder()
+    }
+
+    @Test
+    fun `an ordinary request - a refused refresh signs out`() {
+        refreshStatus = 401
+        assertThat(request()).isEqualTo(401)
+        assertThat(signedIn.token).isNull()
+        verify { auth.triggerAuthError() }
+    }
+
+    @Test
+    fun `an ordinary request - a refused replay signs out`() {
+        replayStatus = 401
+        assertThat(request()).isEqualTo(401)
+        verify { auth.triggerAuthError() }
+    }
+
+    @Test
+    fun `an ordinary request - switched while it was under way`() {
+        onCheck = { signedIn = other }
+        assertThat(request()).isNotEqualTo(200)
+        assertThat(asked).containsExactly(theFirst)
+        assertThat(signedIn).isEqualTo(other)
+        assertNobodyWasSignedOut()
+    }
+
+    @Test
+    fun `an ordinary request - somebody else on the same server`() {
+        val theirs = other.copy(server = signedIn.server)
+        onCheck = { signedIn = theirs }
+        assertThat(request()).isNotEqualTo(200)
+        assertThat(asked).containsExactly(theFirst)
+        assertThat(signedIn).isEqualTo(theirs)
+        assertNobodyWasSignedOut()
+    }
+
+    @Test
+    fun `an ordinary request - switched during the refresh`() {
+        for (status in listOf(200, 401)) {
+            val before = signedIn
+            asked.clear()
+            refreshStatus = status
+            onRefresh = { signedIn = other }
+            assertThat(request()).isNotEqualTo(200)
+            assertThat(asked).containsExactly(theFirst, "first refresh refresh-1").inOrder()
+            assertThat(signedIn).isEqualTo(other)
+            signedIn = before
+        }
+        assertNobodyWasSignedOut()
+    }
+
+    @Test
+    fun `an ordinary request - switched during a refused replay`() {
+        replayStatus = 401
+        onReplay = { signedIn = other }
+        assertThat(request()).isEqualTo(401)
+        assertThat(signedIn).isEqualTo(other)
+        assertNobodyWasSignedOut()
+    }
+
     private fun assertNobodyWasSignedOut() {
         verify(exactly = 0) { auth.triggerAuthError() }
-        verify(exactly = 0) { auth.clearToken() }
+        assertThat(signedIn.token).isNotNull()
     }
 
     @Test

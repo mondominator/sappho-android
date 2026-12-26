@@ -2,6 +2,7 @@ package com.sappho.audiobooks.data.remote
 
 import android.util.Log
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import java.io.IOException
 import com.sappho.audiobooks.util.AuthErrorPolicy
 import okhttp3.Authenticator
@@ -44,21 +45,18 @@ class TokenAuthenticator(
         // The access token that was actually used on the failed request.
         val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
 
-        // A check in the background ends here when somebody else is signed in by
-        // now. The refresh token is read first: with this account still signed in
-        // after that, it is this account's.
-        val quiet = response.request.tag(QuietAuth::class.java)
+        // A request ends here when somebody else is signed in by now. The refresh
+        // token is read first: with the same person still signed in after that,
+        // it is theirs.
+        val sentWith = response.request.tag(Session::class.java) ?: return null
         val refreshToken = authRepository.getRefreshTokenSync()
-        val current = if (quiet == null) {
-            authRepository.getTokenSync()
-        } else {
-            val session = authRepository.currentSession()
-            if (session?.account != quiet.session.account) return null
-            session.token
-        }
+        val current = authRepository.currentSession()
+            ?.takeIf { it.isSameSignIn(sentWith) }
+            ?.token
+            ?: return null
 
         // Another thread may have refreshed while we were blocked on the lock.
-        if (current != null && current != failedToken) {
+        if (current != failedToken) {
             Log.d(TAG, "Token already refreshed by another request; retrying with current token")
             return response.request.newBuilder()
                 .header("Authorization", "Bearer $current")
@@ -71,7 +69,7 @@ class TokenAuthenticator(
         }
 
         return try {
-            val refreshResponse = refreshApi.refreshTokenCall(RefreshTokenRequest(refreshToken), quiet).execute()
+            val refreshResponse = refreshApi.refreshTokenCall(RefreshTokenRequest(refreshToken), sentWith).execute()
             val body = refreshResponse.body()
             val newToken = body?.token
             if (refreshResponse.isSuccessful && newToken != null) {
@@ -86,7 +84,9 @@ class TokenAuthenticator(
                 // Definitive rejection: the refresh token itself is invalid/revoked.
                 // Clearing tokens (and letting the final 401 drive logout) is correct.
                 Log.d(TAG, "Refresh token rejected (code=${refreshResponse.code()})")
-                if (quiet == null) authRepository.clearToken()
+                if (response.request.tag(QuietAuth::class.java) == null) {
+                    authRepository.clearRefusedToken(refreshToken)
+                }
                 null
             } else {
                 // Transient server failure (5xx, restart, proxy error). Do NOT destroy

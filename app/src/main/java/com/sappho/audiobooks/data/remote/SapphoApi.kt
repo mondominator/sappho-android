@@ -1,5 +1,6 @@
 package com.sappho.audiobooks.data.remote
 
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.domain.model.*
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
@@ -40,7 +41,7 @@ interface SapphoApi {
     @POST("api/auth/refresh")
     fun refreshTokenCall(
         @Body request: RefreshTokenRequest,
-        @Tag quiet: QuietAuth? = null
+        @Tag session: Session? = null
     ): retrofit2.Call<AuthResponse>
 
     // Revokes the access token and (when supplied) the refresh-token family

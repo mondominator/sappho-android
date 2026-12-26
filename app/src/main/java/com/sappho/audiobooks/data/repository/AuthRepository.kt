@@ -142,7 +142,7 @@ class AuthRepository @Inject constructor(
             val token = getTokenSync() ?: return null
             // Somebody signed in while these were read: read them again.
             if (server != getServerUrlSync() || token != getTokenSync()) continue
-            return AccountKey.of(server, token)?.let { Session(server, token, it) }
+            return Session(server, token, AccountKey.of(server, token))
         }
     }
 
@@ -156,6 +156,12 @@ class AuthRepository @Inject constructor(
         if (getRefreshTokenSync() != usedRefreshToken) return false
         saveTokens(accessToken, refreshToken)
         return true
+    }
+
+    /** [clearToken] after the server refused [usedRefreshToken], when that one is still in use. */
+    @Synchronized
+    fun clearRefusedToken(usedRefreshToken: String) {
+        if (getRefreshTokenSync() == usedRefreshToken) clearToken()
     }
 
     // Cache user info for offline display

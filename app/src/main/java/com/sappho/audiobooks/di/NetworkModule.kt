@@ -7,6 +7,7 @@ import com.sappho.audiobooks.data.remote.QuietAuth
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.remote.TokenAuthenticator
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.util.AuthErrorPolicy
 import com.sappho.audiobooks.util.ClientIdentity
 import com.sappho.audiobooks.util.parseApiErrorCode
@@ -180,9 +181,11 @@ object NetworkModule {
         val original = chain.request()
         val originalHost = original.url.host
 
-        // Get the current server URL dynamically. A check in the background
-        // stays with the sign-in it was started with.
-        val session = original.tag(QuietAuth::class.java)?.session
+        // Address and token are taken together, now, and the request stays with
+        // them: TokenAuthenticator and authErrorInterceptor read the tag.
+        val session = original.tag(Session::class.java)
+            ?: original.tag(QuietAuth::class.java)?.session
+            ?: authRepository.currentSession()
         val serverUrl = session?.serverUrl ?: authRepository.getServerUrlSync()
         val serverHost = serverUrl?.toHttpUrlOrNull()?.host
 
@@ -193,12 +196,11 @@ object NetworkModule {
         } else {
             fun withAuth(builder: okhttp3.Request.Builder): okhttp3.Request.Builder {
                 if (addAuthHeader) {
-                    val token = session?.token ?: authRepository.getTokenSync()
-                    if (token != null) {
-                        builder.header("Authorization", "Bearer $token")
+                    if (session != null) {
+                        builder.header("Authorization", "Bearer ${session.token}")
                     }
                 }
-                return builder
+                return builder.tag(Session::class.java, session)
             }
 
             val request = if (serverUrl != null && serverUrl.isNotBlank()) {
@@ -234,8 +236,12 @@ object NetworkModule {
                 errorCode = parseApiErrorCode(response.peekBody(ERROR_BODY_PEEK_BYTES).string()),
                 requestPath = chain.request().url.encodedPath
             )
-            // Token expired or invalid - trigger auth error
-            if (shouldLogout) authRepository.triggerAuthError()
+            // Token expired or invalid - trigger auth error, unless somebody
+            // else has signed in since the request was sent.
+            val sentWith = chain.request().tag(Session::class.java)
+            val now = authRepository.currentSession()
+            val isSame = now == null || (sentWith != null && now.isSameSignIn(sentWith))
+            if (shouldLogout && isSame) authRepository.triggerAuthError()
         }
         response
     }

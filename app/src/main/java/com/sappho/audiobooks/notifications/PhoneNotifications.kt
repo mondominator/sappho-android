@@ -112,7 +112,7 @@ class PhoneNotifications @Inject constructor(
     suspend fun check() {
         // The whole check stays with the account it started with.
         val session = authRepository.currentSession() ?: return
-        val account = session.account
+        val account = session.account ?: return
         if (!isOnFor(account) || !isAllowed()) return
 
         val seenBefore = prefs.getInt(KEY_LAST_ID, 0)

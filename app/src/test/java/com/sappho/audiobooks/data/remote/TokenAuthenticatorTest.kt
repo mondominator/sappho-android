@@ -3,6 +3,7 @@ package com.sappho.audiobooks.data.remote
 import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -37,6 +38,9 @@ class TokenAuthenticatorTest {
         mockWebServer = MockWebServer()
         authRepository = mockk(relaxed = true)
         every { authRepository.rotateTokens(any(), any(), any()) } returns true
+        every { authRepository.currentSession() } answers {
+            authRepository.getTokenSync()?.let { Session("https://books.example", it, "https://books.example#1") }
+        }
 
         // Refresh API on the same server, no auth header (matches production wiring).
         refreshApi = Retrofit.Builder()
@@ -49,8 +53,8 @@ class TokenAuthenticatorTest {
         client = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val builder = chain.request().newBuilder()
-                authRepository.getTokenSync()?.let { token ->
-                    builder.header("Authorization", "Bearer $token")
+                authRepository.currentSession()?.let { session ->
+                    builder.header("Authorization", "Bearer ${session.token}").tag(Session::class.java, session)
                 }
                 chain.proceed(builder.build())
             }
@@ -118,7 +122,7 @@ class TokenAuthenticatorTest {
 
         // Then - authenticator gives up, final response is 401, tokens cleared
         assertThat(response.code).isEqualTo(401)
-        verify { authRepository.clearToken() }
+        verify { authRepository.clearRefusedToken("stored-refresh") }
         verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
 
         response.close()
@@ -141,7 +145,7 @@ class TokenAuthenticatorTest {
 
         // Then - credentials survive for a later retry; no 401 surfaced to trigger logout
         assertThat(thrown.message).contains("transiently")
-        verify(exactly = 0) { authRepository.clearToken() }
+        verify(exactly = 0) { authRepository.clearRefusedToken(any()) }
         verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
     }
 
@@ -161,7 +165,7 @@ class TokenAuthenticatorTest {
         }
 
         // Then - a network blip during refresh must never destroy valid credentials
-        verify(exactly = 0) { authRepository.clearToken() }
+        verify(exactly = 0) { authRepository.clearRefusedToken(any()) }
         verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
     }
 
@@ -180,7 +184,7 @@ class TokenAuthenticatorTest {
 
         // Then - definitive rejection clears tokens and lets the 401 drive logout
         assertThat(response.code).isEqualTo(401)
-        verify { authRepository.clearToken() }
+        verify { authRepository.clearRefusedToken("stored-refresh") }
 
         response.close()
     }
@@ -216,6 +220,6 @@ class TokenAuthenticatorTest {
         client.newCall(request).execute().use { assertThat(it.code).isEqualTo(401) }
 
         assertThat(mockWebServer.requestCount).isEqualTo(1)
-        verify(exactly = 0) { authRepository.clearToken() }
+        verify(exactly = 0) { authRepository.clearRefusedToken(any()) }
     }
 }
