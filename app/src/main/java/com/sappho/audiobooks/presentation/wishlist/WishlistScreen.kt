@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -82,8 +83,9 @@ fun WishlistScreen(
     var linesAdded by remember { mutableIntStateOf(0) }
 
     // Deleted, or private for this person now: there is nothing to show here.
-    LaunchedEffect(state.hasAnswered, wishlist == null) {
-        if (state.hasAnswered && wishlist == null) onBackClick()
+    val isGone = state.hasAnswered && wishlist == null && state.loadError == null
+    LaunchedEffect(isGone) {
+        if (isGone) onBackClick()
     }
 
     Column(
@@ -99,7 +101,7 @@ fun WishlistScreen(
             onDelete = { showDelete = true }
         )
         if (wishlist != null) {
-            AddLine(isSaving = state.isSaving, onAdd = { text, onSaved ->
+            AddLine(isAdding = state.isAdding, onAdd = { text, onSaved ->
                 viewModel.add(text) {
                     onSaved()
                     linesAdded++
@@ -119,17 +121,21 @@ fun WishlistScreen(
                     onMoved = viewModel::saveOrder
                 )
             }
+        } else {
+            state.loadError?.let { LoadFailed(reason = it, onRetry = viewModel::load) }
         }
     }
 
     editing?.let { item ->
         EditLineDialog(
             item = item,
-            onDismiss = { editing = null },
-            onSave = { text ->
+            isSaving = state.isSaving,
+            error = state.error,
+            onDismiss = {
+                viewModel.clearError()
                 editing = null
-                viewModel.edit(item, text)
-            }
+            },
+            onSave = { text -> viewModel.edit(item, text) { if (editing?.id == item.id) editing = null } }
         )
     }
     removing?.let { item ->
@@ -153,7 +159,7 @@ fun WishlistScreen(
     val opened = settingsOf
     if (opened != null) {
         WishlistSettingsDialog(opened = opened, viewModel = viewModel, onDismiss = { settingsOf = null })
-    } else {
+    } else if (editing == null) {
         state.error?.let { message ->
             WishlistDialog(
                 title = "Something went wrong",
@@ -202,12 +208,42 @@ private fun Header(
     }
 }
 
-/** The text is cleared only once it is saved, and the field stays ready for the next one. */
 @Composable
-private fun AddLine(isSaving: Boolean, onAdd: (String, () -> Unit) -> Unit) {
+private fun LoadFailed(reason: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(Spacing.L),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Spacing.M, Alignment.CenterVertically)
+    ) {
+        Text(
+            text = "The wishlist could not be loaded.",
+            style = MaterialTheme.typography.titleMedium,
+            color = SapphoText,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = reason,
+            style = MaterialTheme.typography.bodyMedium,
+            color = SapphoIconDefault,
+            textAlign = TextAlign.Center
+        )
+        Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = SapphoInfo)) {
+            Text("Retry")
+        }
+    }
+}
+
+/** The text is cleared only once it is saved, and not if something else was typed meanwhile. */
+@Composable
+private fun AddLine(isAdding: Boolean, onAdd: (String, () -> Unit) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
-    val canAdd = text.isNotBlank() && !isSaving
-    val add = { if (canAdd) onAdd(text) { text = "" } }
+    val canAdd = text.isNotBlank() && !isAdding
+    val add = {
+        val sent = text
+        if (canAdd) onAdd(sent) { if (text == sent) text = "" }
+    }
 
     Row(
         modifier = Modifier
@@ -351,24 +387,34 @@ private fun MoreMenu(description: String, items: @Composable (close: () -> Unit)
     }
 }
 
+/** Closes only once the text is saved, so what was typed is never lost. */
 @Composable
-private fun EditLineDialog(item: WishlistItem, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun EditLineDialog(
+    item: WishlistItem,
+    isSaving: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
     var text by rememberSaveable { mutableStateOf(item.text) }
     WishlistDialog(
         title = "Edit Line",
         onDismiss = onDismiss,
         confirmButton = {
-            TextButton(onClick = { onSave(text) }, enabled = text.isNotBlank()) { Text("Save") }
+            TextButton(onClick = { onSave(text) }, enabled = text.isNotBlank() && !isSaving) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            label = { Text("Book or author") },
-            colors = wishlistFieldColors(),
-            modifier = Modifier.fillMaxWidth()
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.S)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Book or author") },
+                colors = wishlistFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            error?.let { Text(text = it, color = SapphoError, style = MaterialTheme.typography.bodyMedium) }
+        }
     }
 }
 

@@ -26,6 +26,7 @@ import com.sappho.audiobooks.data.remote.Wishlist
 import com.sappho.audiobooks.presentation.theme.SapphoError
 import com.sappho.audiobooks.presentation.theme.SapphoIconDefault
 import com.sappho.audiobooks.presentation.theme.SapphoInfo
+import com.sappho.audiobooks.presentation.theme.SapphoProgressTrack
 import com.sappho.audiobooks.presentation.theme.SapphoSurfaceLight
 import com.sappho.audiobooks.presentation.theme.SapphoText
 import com.sappho.audiobooks.presentation.theme.Spacing
@@ -78,7 +79,10 @@ fun WishlistSettingsDialog(
                         onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = SapphoInfo
+                            checkedTrackColor = SapphoInfo,
+                            uncheckedThumbColor = SapphoIconDefault,
+                            uncheckedTrackColor = SapphoProgressTrack,
+                            uncheckedBorderColor = SapphoIconDefault
                         )
                     )
                 }

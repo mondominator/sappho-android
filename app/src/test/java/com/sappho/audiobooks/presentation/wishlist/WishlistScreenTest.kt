@@ -4,12 +4,15 @@ import android.app.Application
 import android.content.ComponentName
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import com.sappho.audiobooks.data.remote.Collection
@@ -25,6 +28,8 @@ import com.sappho.audiobooks.presentation.collections.CollectionsViewModel
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Rule
 import org.junit.Test
@@ -74,7 +79,7 @@ class WishlistScreenTest {
     }
 
     private fun showWishlist() {
-        val viewModel = WishlistViewModel(api)
+        val viewModel = WishlistViewModel(api, mockk(relaxed = true))
         rule.setContent { WishlistScreen(onBackClick = { wentBack++ }, viewModel = viewModel) }
         rule.waitForIdle()
     }
@@ -82,7 +87,7 @@ class WishlistScreenTest {
     private fun showCollections(collections: List<Collection> = emptyList()) {
         coEvery { api.getCollections() } returns Response.success(collections)
         val viewModel = CollectionsViewModel(api, mockk(relaxed = true))
-        val wishlistViewModel = WishlistViewModel(api)
+        val wishlistViewModel = WishlistViewModel(api, mockk(relaxed = true))
         rule.setContent {
             CollectionsScreen(
                 onWishlistClick = { opened++ },
@@ -203,6 +208,54 @@ class WishlistScreenTest {
         text("Add").performClick()
         rule.waitForIdle()
         assertThat(wentBack).isEqualTo(1)
+    }
+
+    @Test
+    fun `text typed during a slow add stays`() {
+        serverHas(list(canManage = false))
+        val answer = CompletableDeferred<Response<WishlistItem>>()
+        coEvery { api.addWishlistItem(any()) } coAnswers { answer.await() }
+        showWishlist()
+        text("Add a book or author").performTextInput("First")
+        text("Add").performClick()
+        text("Add").assertIsNotEnabled()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Second")
+        answer.complete(Response.success(WishlistItem(3, "First", "Bob", true)))
+        text("First").assertIsDisplayed()
+        text("Second").assertIsDisplayed()
+        text("Add").assertIsEnabled()
+    }
+
+    @Test
+    fun `a failed edit keeps what was typed`() {
+        serverHas(list(canManage = false))
+        coEvery { api.updateWishlistItem(2, any()) } returns
+            Response.error(500, """{"error": "The server is busy"}""".toResponseBody())
+        showWishlist()
+        button("Options for Salt and Lantern").performClick()
+        text("Edit").performClick()
+        text("Book or author").performTextReplacement("Salt, Lantern, Sea")
+        text("Save").performClick()
+        text("The server is busy").assertIsDisplayed()
+        text("Salt, Lantern, Sea").assertIsDisplayed()
+
+        coEvery { api.updateWishlistItem(2, any()) } returns
+            Response.success(WishlistItem(2, "Salt, Lantern, Sea", "Bob", true))
+        text("Save").performClick()
+        text("Edit Line").assertDoesNotExist()
+        button("Options for Salt, Lantern, Sea").assertIsDisplayed()
+    }
+
+    @Test
+    fun `offline it says why nothing opened`() {
+        coEvery { api.getWishlist() } throws IOException("Unable to resolve host")
+        showWishlist()
+        text("The wishlist could not be loaded.").assertIsDisplayed()
+        assertThat(wentBack).isEqualTo(0)
+
+        serverHas(list(canManage = false))
+        text("Retry").performClick()
+        text("Tin Harbour").assertIsDisplayed()
     }
 
     @Test

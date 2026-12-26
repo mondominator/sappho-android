@@ -295,7 +295,7 @@ fun CollectionsScreen(
                                     })
                                 }
                             }
-                            itemsIndexed(collections) { index, collection ->
+                            itemsIndexed(collections, key = { _, collection -> collection.id }) { index, collection ->
                                 CollectionCard(
                                     collection = collection,
                                     serverUrl = serverUrl,
@@ -588,7 +588,7 @@ private fun CollectionCard(
 }
 
 @Composable
-private fun RotatingCover(
+internal fun RotatingCover(
     bookIds: List<Int>?,
     serverUrl: String?,
     collectionName: String,
@@ -616,7 +616,7 @@ private fun RotatingCover(
     }
 
     // Rotate through covers every 4 seconds
-    var currentIndex by remember { mutableIntStateOf(0) }
+    var currentIndex by remember(bookIds) { mutableIntStateOf(0) }
 
     // Only start rotation if there's more than 1 book
     if (bookIds.size > 1) {
@@ -628,18 +628,19 @@ private fun RotatingCover(
         }
     }
 
+    // By book, not by position: the outgoing cover may be of a list that has changed
     Crossfade(
-        targetState = currentIndex,
+        targetState = bookIds[currentIndex],
         animationSpec = tween(durationMillis = 500),
         modifier = modifier,
         label = "cover_crossfade"
-    ) { index ->
+    ) { bookId ->
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             AsyncImage(
-                model = com.sappho.audiobooks.util.buildCoverUrl(serverUrl, bookIds[index], com.sappho.audiobooks.util.COVER_WIDTH_THUMBNAIL),
+                model = com.sappho.audiobooks.util.buildCoverUrl(serverUrl, bookId, com.sappho.audiobooks.util.COVER_WIDTH_THUMBNAIL),
                 contentDescription = collectionName,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit

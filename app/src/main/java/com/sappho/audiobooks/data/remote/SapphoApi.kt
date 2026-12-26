@@ -454,7 +454,7 @@ data class RegisterRequest(
     val email: String? = null
 )
 
-// Serializes to {"refreshToken":"..."} — camelCase, NO @com.google.gson.annotations.SerializedName.
+// Serializes to {"refreshToken":"..."} — camelCase, NO @SerializedName.
 data class RefreshTokenRequest(val refreshToken: String)
 
 data class LogoutRequest(val refreshToken: String?)
