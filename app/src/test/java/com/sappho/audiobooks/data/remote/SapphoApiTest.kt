@@ -204,4 +204,56 @@ class SapphoApiTest {
         chapters = null,
         isFavorite = false
     )
+
+    @Test
+    fun `wishlist is read with names, rights and no list for people who may not see it`() = runBlocking {
+        mockWebServer.enqueue(MockResponse().setBody("""
+            {"wishlist": {"name": "Wishlist", "is_public": true, "can_manage": false, "items": [
+              {"id": 7, "text": "Tin Harbour", "added_by": "Ann", "can_edit": true, "created_at": "2026-12-25"},
+              {"id": 8, "text": "Salt and Lantern", "added_by": null, "can_edit": false}]},
+             "can_create": false}
+        """))
+        mockWebServer.enqueue(MockResponse().setBody("""{"wishlist": null, "can_create": true}"""))
+
+        assertThat(api.getWishlist().body()).isEqualTo(
+            WishlistResponse(
+                wishlist = Wishlist(
+                    name = "Wishlist",
+                    isPublic = true,
+                    canManage = false,
+                    items = listOf(
+                        WishlistItem(7, "Tin Harbour", "Ann", canEdit = true),
+                        WishlistItem(8, "Salt and Lantern", null, canEdit = false)
+                    )
+                ),
+                canCreate = false
+            )
+        )
+        assertThat(mockWebServer.takeRequest().path).isEqualTo("/api/wishlist")
+        assertThat(api.getWishlist().body()).isEqualTo(WishlistResponse(wishlist = null, canCreate = true))
+    }
+
+    @Test
+    fun `wishlist changes go to their endpoints and leave out what was not changed`() = runBlocking {
+        suspend fun sent(call: suspend () -> Unit): String {
+            mockWebServer.enqueue(MockResponse().setBody("{}"))
+            call()
+            return mockWebServer.takeRequest().let { "${it.method} ${it.path} ${it.body.readUtf8()}".trim() }
+        }
+
+        assertThat(sent { api.createWishlist(WishlistSettingsRequest("Wishlist", false)) })
+            .isEqualTo("""POST /api/wishlist {"name":"Wishlist","is_public":false}""")
+        assertThat(sent { api.updateWishlist(WishlistSettingsRequest(name = "Wishes")) })
+            .isEqualTo("""PUT /api/wishlist {"name":"Wishes"}""")
+        assertThat(sent { api.updateWishlist(WishlistSettingsRequest(isPublic = false)) })
+            .isEqualTo("""PUT /api/wishlist {"is_public":false}""")
+        assertThat(sent { api.deleteWishlist() }).isEqualTo("DELETE /api/wishlist")
+        assertThat(sent { api.reorderWishlist(WishlistOrderRequest(listOf(3, 1, 2))) })
+            .isEqualTo("""PUT /api/wishlist/order {"order":[3,1,2]}""")
+        assertThat(sent { api.addWishlistItem(WishlistItemRequest("New")) })
+            .isEqualTo("""POST /api/wishlist/items {"text":"New"}""")
+        assertThat(sent { api.updateWishlistItem(7, WishlistItemRequest("Newer")) })
+            .isEqualTo("""PUT /api/wishlist/items/7 {"text":"Newer"}""")
+        assertThat(sent { api.removeWishlistItem(7) }).isEqualTo("DELETE /api/wishlist/items/7")
+    }
 }

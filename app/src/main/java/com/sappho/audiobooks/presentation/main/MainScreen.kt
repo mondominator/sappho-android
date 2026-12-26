@@ -118,6 +118,7 @@ sealed class Screen(val route: String, val title: String) {
         fun createRoute(id: Int) = "audiobook/$id"
     }
     data object Collections : Screen("collections", "Collections")
+    data object Wishlist : Screen("wishlist", "Wishlist")
     data object CollectionDetail : Screen("collection/{id}", "Collection Detail") {
         fun createRoute(id: Int) = "collection/$id"
     }
@@ -393,6 +394,14 @@ fun MainScreen(
                     onCollectionClick = { collectionId ->
                         navController.navigate(Screen.CollectionDetail.createRoute(collectionId))
                     },
+                    onWishlistClick = {
+                        navController.navigate(Screen.Wishlist.route) { launchSingleTop = true }
+                    },
+                    onBackClick = { navController.navigateUp() }
+                )
+            }
+            composable(Screen.Wishlist.route) {
+                com.sappho.audiobooks.presentation.wishlist.WishlistScreen(
                     onBackClick = { navController.navigateUp() }
                 )
             }
