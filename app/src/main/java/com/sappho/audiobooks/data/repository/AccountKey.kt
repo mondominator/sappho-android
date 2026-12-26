@@ -67,3 +67,6 @@ object AccountKey {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 }
+
+/** One sign-in as it was at one moment. [account] is an [AccountKey]. */
+data class Session(val serverUrl: String, val token: String, val account: String)

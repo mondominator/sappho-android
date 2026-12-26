@@ -5,6 +5,7 @@ import android.util.Log
 import com.sappho.audiobooks.data.remote.LogoutRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.service.CoverArtProvider
 import com.sappho.audiobooks.service.PlaybackController
 import com.sappho.audiobooks.service.PlayerState
@@ -30,7 +31,8 @@ class SessionTeardown @Inject constructor(
     private val authRepository: AuthRepository,
     private val downloadManager: DownloadManager,
     private val playerState: PlayerState,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val phoneNotifications: PhoneNotifications
 ) {
 
     /** User-initiated logout. */
@@ -61,6 +63,7 @@ class SessionTeardown @Inject constructor(
         // 3. Clear everything tied to this session.
         downloadManager.clearPendingProgressForAccount(account)
         clearLocalSession()
+        phoneNotifications.turnOff()
     }
 
     /**
@@ -87,6 +90,7 @@ class SessionTeardown @Inject constructor(
         CoverArtProvider.clearCache(context)
         authRepository.clearToken()
         authRepository.clearUserInfo()
+        phoneNotifications.signedOut()
         // Re-scope visible downloads / queue: nothing is visible while logged out.
         downloadManager.onAccountChanged()
     }

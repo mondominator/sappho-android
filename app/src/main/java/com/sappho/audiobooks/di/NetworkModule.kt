@@ -3,6 +3,7 @@ package com.sappho.audiobooks.di
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.sappho.audiobooks.data.remote.QuietAuth
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.remote.TokenAuthenticator
 import com.sappho.audiobooks.data.repository.AuthRepository
@@ -108,6 +109,7 @@ object NetworkModule {
 
     private fun provideLoggingInterceptor(): HttpLoggingInterceptor {
         return HttpLoggingInterceptor().apply {
+            redactHeader("Authorization")
             // HEADERS level: logs request/response headers without buffering bodies.
             // BODY level would buffer entire audio files into memory for logging
             // and cause ProgressRequestBody.writeTo to be called twice.
@@ -178,8 +180,10 @@ object NetworkModule {
         val original = chain.request()
         val originalHost = original.url.host
 
-        // Get the current server URL dynamically
-        val serverUrl = authRepository.getServerUrlSync()
+        // Get the current server URL dynamically. A check in the background
+        // stays with the sign-in it was started with.
+        val session = original.tag(QuietAuth::class.java)?.session
+        val serverUrl = session?.serverUrl ?: authRepository.getServerUrlSync()
         val serverHost = serverUrl?.toHttpUrlOrNull()?.host
 
         // External URLs are passed through unchanged without auth headers
@@ -189,7 +193,7 @@ object NetworkModule {
         } else {
             fun withAuth(builder: okhttp3.Request.Builder): okhttp3.Request.Builder {
                 if (addAuthHeader) {
-                    val token = authRepository.getTokenSync()
+                    val token = session?.token ?: authRepository.getTokenSync()
                     if (token != null) {
                         builder.header("Authorization", "Bearer $token")
                     }
@@ -222,7 +226,7 @@ object NetworkModule {
      */
     internal fun authErrorInterceptor(authRepository: AuthRepository) = Interceptor { chain ->
         val response = chain.proceed(chain.request())
-        if (response.code == 401) {
+        if (response.code == 401 && chain.request().tag(QuietAuth::class.java) == null) {
             val shouldLogout = AuthErrorPolicy.shouldLogout(
                 statusCode = response.code,
                 requestHost = chain.request().url.host,

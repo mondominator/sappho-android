@@ -38,7 +38,10 @@ interface SapphoApi {
     // synchronously (off the OkHttp dispatcher) and must call .execute(), so a
     // suspend function cannot be used here.
     @POST("api/auth/refresh")
-    fun refreshTokenCall(@Body request: RefreshTokenRequest): retrofit2.Call<AuthResponse>
+    fun refreshTokenCall(
+        @Body request: RefreshTokenRequest,
+        @Tag quiet: QuietAuth? = null
+    ): retrofit2.Call<AuthResponse>
 
     // Revokes the access token and (when supplied) the refresh-token family
     // server-side. Called on logout so the stored refresh token can't be reused.
@@ -407,6 +410,13 @@ interface SapphoApi {
     // Notifications
     @GET("api/notifications")
     suspend fun getNotifications(@Query("limit") limit: Int = 50): Response<List<NotificationItem>>
+
+    /** The same in the background: [quiet] keeps a refused sign-in from signing the person out. */
+    @GET("api/notifications")
+    suspend fun checkNotifications(
+        @Query("limit") limit: Int,
+        @Tag quiet: QuietAuth
+    ): Response<List<NotificationItem>>
 
     @GET("api/notifications/unread-count")
     suspend fun getUnreadNotificationCount(): Response<UnreadCount>

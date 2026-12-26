@@ -42,7 +42,7 @@ class NotificationCountTest {
 
     private fun viewModel() = MainViewModel(
         api, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true)
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true)
     ).apply { loadNotifications() }
 
     @Test

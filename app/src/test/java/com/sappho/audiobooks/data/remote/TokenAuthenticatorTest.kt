@@ -36,6 +36,7 @@ class TokenAuthenticatorTest {
     fun setup() {
         mockWebServer = MockWebServer()
         authRepository = mockk(relaxed = true)
+        every { authRepository.rotateTokens(any(), any(), any()) } returns true
 
         // Refresh API on the same server, no auth header (matches production wiring).
         refreshApi = Retrofit.Builder()
@@ -86,7 +87,7 @@ class TokenAuthenticatorTest {
         // Then - the final response succeeds and tokens were rotated
         assertThat(response.isSuccessful).isTrue()
         assertThat(response.code).isEqualTo(200)
-        verify { authRepository.saveTokens("fresh-access", "refresh-rotated") }
+        verify { authRepository.rotateTokens("stored-refresh", "fresh-access", "refresh-rotated") }
 
         // Verify the refresh request carried the camelCase refreshToken in the body
         mockWebServer.takeRequest() // initial protected (401)
@@ -118,7 +119,7 @@ class TokenAuthenticatorTest {
         // Then - authenticator gives up, final response is 401, tokens cleared
         assertThat(response.code).isEqualTo(401)
         verify { authRepository.clearToken() }
-        verify(exactly = 0) { authRepository.saveTokens(any(), any()) }
+        verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
 
         response.close()
     }
@@ -141,7 +142,7 @@ class TokenAuthenticatorTest {
         // Then - credentials survive for a later retry; no 401 surfaced to trigger logout
         assertThat(thrown.message).contains("transiently")
         verify(exactly = 0) { authRepository.clearToken() }
-        verify(exactly = 0) { authRepository.saveTokens(any(), any()) }
+        verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
     }
 
     @Test
@@ -161,7 +162,7 @@ class TokenAuthenticatorTest {
 
         // Then - a network blip during refresh must never destroy valid credentials
         verify(exactly = 0) { authRepository.clearToken() }
-        verify(exactly = 0) { authRepository.saveTokens(any(), any()) }
+        verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
     }
 
     @Test
@@ -198,7 +199,7 @@ class TokenAuthenticatorTest {
         // Then - the call fails with 401 and no refresh request was made
         assertThat(response.code).isEqualTo(401)
         assertThat(mockWebServer.requestCount).isEqualTo(1)
-        verify(exactly = 0) { authRepository.saveTokens(any(), any()) }
+        verify(exactly = 0) { authRepository.rotateTokens(any(), any(), any()) }
 
         response.close()
     }

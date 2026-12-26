@@ -98,6 +98,7 @@ class AuthRepository @Inject constructor(
      * Persist a freshly issued access token (and, when present, its rotated
      * refresh token). Reuses [saveToken] so isAuthenticated stays in sync.
      */
+    @Synchronized
     fun saveTokens(accessToken: String, refreshToken: String?) {
         saveToken(accessToken)
         if (refreshToken != null) {
@@ -105,6 +106,7 @@ class AuthRepository @Inject constructor(
         }
     }
 
+    @Synchronized
     fun clearToken() {
         securePrefs.edit()
             .remove(KEY_TOKEN)
@@ -132,6 +134,29 @@ class AuthRepository @Inject constructor(
      * scope the offline progress queue and downloads to one account.
      */
     fun getAccountKeySync(): String? = AccountKey.of(getServerUrlSync(), getTokenSync())
+
+    /** Server, access token and account that belong together, or null when signed out. */
+    fun currentSession(): Session? {
+        while (true) {
+            val server = getServerUrlSync() ?: return null
+            val token = getTokenSync() ?: return null
+            // Somebody signed in while these were read: read them again.
+            if (server != getServerUrlSync() || token != getTokenSync()) continue
+            return AccountKey.of(server, token)?.let { Session(server, token, it) }
+        }
+    }
+
+    /**
+     * [saveTokens] after a refresh with [usedRefreshToken]. False, and nothing
+     * is saved, when that one is not in use any more: signed out meanwhile, or
+     * signed in as somebody else.
+     */
+    @Synchronized
+    fun rotateTokens(usedRefreshToken: String, accessToken: String, refreshToken: String?): Boolean {
+        if (getRefreshTokenSync() != usedRefreshToken) return false
+        saveTokens(accessToken, refreshToken)
+        return true
+    }
 
     // Cache user info for offline display
     fun saveUserInfo(username: String, displayName: String?, avatar: String?) {

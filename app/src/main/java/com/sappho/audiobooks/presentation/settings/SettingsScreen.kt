@@ -1,6 +1,12 @@
 package com.sappho.audiobooks.presentation.settings
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,7 +22,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.presentation.theme.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +60,7 @@ fun SettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        "Playback Settings",
+                        "Settings",
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
@@ -178,10 +187,85 @@ fun SettingsScreen(
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                SectionCard(title = "Notifications", icon = Icons.Outlined.Notifications) {
+                    PhoneNotificationsSetting(viewModel.phoneNotifications)
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
 
+}
+
+/** Asks for the phone's permission when it is turned on, not before. */
+@Composable
+private fun PhoneNotificationsSetting(phoneNotifications: PhoneNotifications) {
+    val context = LocalContext.current
+    val enabled by phoneNotifications.enabled.collectAsStateWithLifecycle()
+    var allowed by remember { mutableStateOf(phoneNotifications.isAllowed()) }
+    var refused by remember { mutableStateOf(false) }
+    // Back from the phone's settings.
+    LifecycleResumeEffect(phoneNotifications) {
+        allowed = phoneNotifications.isAllowed()
+        onPauseOrDispose { }
+    }
+    fun turnOn() {
+        allowed = phoneNotifications.isAllowed()
+        refused = !allowed
+        if (allowed) phoneNotifications.turnOn()
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { turnOn() }
+
+    PhoneNotificationsSetting(
+        enabled = enabled,
+        blocked = !allowed && (enabled || refused),
+        onChange = { on ->
+            when {
+                !on -> {
+                    refused = false
+                    phoneNotifications.turnOff()
+                }
+                !allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else -> turnOn()
+            }
+        },
+        onOpenPhoneSettings = {
+            context.startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        }
+    )
+}
+
+@Composable
+internal fun PhoneNotificationsSetting(
+    enabled: Boolean,
+    blocked: Boolean,
+    onChange: (Boolean) -> Unit,
+    onOpenPhoneSettings: () -> Unit
+) {
+    SettingsToggle(
+        label = "Notifications on this phone",
+        subtitle = "Shows what is new in the bell. The phone asks your server about every 15 minutes, " +
+            "so they may arrive later.",
+        checked = enabled,
+        onCheckedChange = onChange
+    )
+    if (blocked) {
+        Text(
+            text = "This phone does not let Sappho show notifications. " +
+                "Allow them in the phone's settings${if (enabled) "." else ", then turn this on."}",
+            color = SapphoWarning,
+            style = MaterialTheme.typography.bodySmall
+        )
+        TextButton(onClick = onOpenPhoneSettings, contentPadding = PaddingValues(0.dp)) {
+            Text("Open the phone's settings", color = SapphoInfo)
+        }
+    }
 }
 
 @Composable

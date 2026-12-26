@@ -44,8 +44,20 @@ class TokenAuthenticator(
         // The access token that was actually used on the failed request.
         val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
 
+        // A check in the background ends here when somebody else is signed in by
+        // now. The refresh token is read first: with this account still signed in
+        // after that, it is this account's.
+        val quiet = response.request.tag(QuietAuth::class.java)
+        val refreshToken = authRepository.getRefreshTokenSync()
+        val current = if (quiet == null) {
+            authRepository.getTokenSync()
+        } else {
+            val session = authRepository.currentSession()
+            if (session?.account != quiet.session.account) return null
+            session.token
+        }
+
         // Another thread may have refreshed while we were blocked on the lock.
-        val current = authRepository.getTokenSync()
         if (current != null && current != failedToken) {
             Log.d(TAG, "Token already refreshed by another request; retrying with current token")
             return response.request.newBuilder()
@@ -53,27 +65,28 @@ class TokenAuthenticator(
                 .build()
         }
 
-        val refreshToken = authRepository.getRefreshTokenSync()
         if (refreshToken == null) {
             Log.d(TAG, "No refresh token available; cannot refresh")
             return null
         }
 
         return try {
-            val refreshResponse = refreshApi.refreshTokenCall(RefreshTokenRequest(refreshToken)).execute()
+            val refreshResponse = refreshApi.refreshTokenCall(RefreshTokenRequest(refreshToken), quiet).execute()
             val body = refreshResponse.body()
             val newToken = body?.token
             if (refreshResponse.isSuccessful && newToken != null) {
+                if (!authRepository.rotateTokens(refreshToken, newToken, body.refreshToken)) {
+                    throw IOException("Signed out during the token refresh")
+                }
                 Log.d(TAG, "Token refresh succeeded; rotating tokens and retrying request")
-                authRepository.saveTokens(newToken, body.refreshToken)
                 response.request.newBuilder()
                     .header("Authorization", "Bearer $newToken")
                     .build()
             } else if (refreshResponse.code() == 401 || refreshResponse.code() == 403) {
                 // Definitive rejection: the refresh token itself is invalid/revoked.
                 // Clearing tokens (and letting the final 401 drive logout) is correct.
-                Log.d(TAG, "Refresh token rejected (code=${refreshResponse.code()}); clearing tokens")
-                authRepository.clearToken()
+                Log.d(TAG, "Refresh token rejected (code=${refreshResponse.code()})")
+                if (quiet == null) authRepository.clearToken()
                 null
             } else {
                 // Transient server failure (5xx, restart, proxy error). Do NOT destroy

@@ -5,6 +5,7 @@ import com.sappho.audiobooks.data.remote.LogoutRequest
 import com.sappho.audiobooks.data.remote.MessageResponse
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.service.PlaybackController
 import com.sappho.audiobooks.service.PlayerState
 import io.mockk.coEvery
@@ -32,6 +33,7 @@ class SessionTeardownTest {
     private val downloads = mockk<DownloadManager>(relaxed = true)
     private val playerState = mockk<PlayerState>(relaxed = true)
     private val playback = mockk<PlaybackController>(relaxed = true)
+    private val phoneNotifications = mockk<PhoneNotifications>(relaxed = true)
     private lateinit var teardown: SessionTeardown
 
     @Before
@@ -39,7 +41,7 @@ class SessionTeardownTest {
         every { context.cacheDir } returns tmp.root
         every { auth.getAccountKeySync() } returns "https://s#1"
         every { auth.getRefreshTokenSync() } returns "refresh-123"
-        teardown = SessionTeardown(context, api, auth, downloads, playerState, playback)
+        teardown = SessionTeardown(context, api, auth, downloads, playerState, playback, phoneNotifications)
     }
 
     @Test
@@ -78,5 +80,17 @@ class SessionTeardownTest {
         coVerify(exactly = 0) { api.logout(any()) }
         verify(exactly = 0) { downloads.clearPendingProgressForAccount(any()) }
         verify { auth.clearToken() }
+    }
+
+    @Test
+    fun `only a logout by the person turns the phone's notifications off`() = runTest {
+        coEvery { api.logout(any()) } returns Response.success(MessageResponse("ok", null))
+
+        teardown.onSessionExpired()
+        verify { phoneNotifications.signedOut() }
+        verify(exactly = 0) { phoneNotifications.turnOff() }
+
+        teardown.logout()
+        verify { phoneNotifications.turnOff() }
     }
 }

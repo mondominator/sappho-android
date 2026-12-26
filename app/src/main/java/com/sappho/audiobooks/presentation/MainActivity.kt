@@ -1,5 +1,6 @@
 package com.sappho.audiobooks.presentation
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sappho.audiobooks.data.update.InAppUpdateManager
 import com.sappho.audiobooks.data.update.UpdateState
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.presentation.components.UpdateAvailableDialog
 import com.sappho.audiobooks.presentation.components.UpdateDownloadingDialog
 import com.sappho.audiobooks.presentation.components.UpdateReadyDialog
@@ -40,6 +42,19 @@ class MainActivity : ComponentActivity() {
         inAppUpdateManager.onUpdateFlowResult(result.resultCode)
     }
 
+    @Inject
+    lateinit var phoneNotifications: PhoneNotifications
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        phoneNotifications.opened(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        phoneNotifications.appOpened()
+    }
+
     override fun onResume() {
         super.onResume()
         // Check for app updates every time app comes to foreground
@@ -50,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) phoneNotifications.opened(intent)
 
         // Get navigation extras from intent (e.g., from PlayerActivity)
         val navigateTo = intent.getStringExtra("NAVIGATE_TO")

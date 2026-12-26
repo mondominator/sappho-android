@@ -177,6 +177,7 @@ fun MainScreen(
 
     // Notification state
     var showNotificationPanel by remember { mutableStateOf(false) }
+    val notificationTap by viewModel.phoneNotifications.tap.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
 
@@ -287,6 +288,20 @@ fun MainScreen(
         containerColor = SapphoBackground
     ) { paddingValues ->
         Box {
+            // A tap on a notification of the phone. In here because there is
+            // nowhere to go to before the NavHost below has its graph.
+            LaunchedEffect(notificationTap) {
+                val tap = notificationTap ?: return@LaunchedEffect
+                viewModel.phoneNotifications.tapHandled()
+                tap.itemId?.let(viewModel::markNotificationRead)
+                if (tap.target != null) {
+                    showNotificationPanel = false
+                    navController.open(tap.target)
+                } else {
+                    showNotificationPanel = true
+                    viewModel.loadNotifications()
+                }
+            }
             NavHost(
                 navController = navController,
                 startDestination = Screen.Home.route,

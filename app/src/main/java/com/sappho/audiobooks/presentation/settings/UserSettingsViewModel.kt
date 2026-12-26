@@ -8,6 +8,7 @@ import com.sappho.audiobooks.data.remote.ProfileUpdateRequest
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.domain.model.User
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +20,8 @@ import javax.inject.Inject
 class UserSettingsViewModel @Inject constructor(
     private val api: SapphoApi,
     private val authRepository: AuthRepository,
-    val userPreferences: UserPreferencesRepository
+    val userPreferences: UserPreferencesRepository,
+    val phoneNotifications: PhoneNotifications
 ) : ViewModel() {
 
     private val _user = MutableStateFlow<User?>(null)
