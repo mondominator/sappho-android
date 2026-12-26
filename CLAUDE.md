@@ -139,6 +139,8 @@ All endpoints defined in `SapphoApi.kt` use relative paths. The base URL is dyna
 - A 404 from an older server hides it. It is also absent while private for a non-admin
 - A new line is a notification of type `wishlist_added` in the bell; a tap opens the wishlist above Collections, where it closes to when it is gone (`NotificationTarget`)
 
+**Notifications on this phone** (`notifications/`, a switch in Settings, off at first): no push service. `NotificationCheckWorker` asks the server for the newest 20 notifications of the bell every 15 minutes and shows at most one for what is new (`NotificationDigest`), so it works with every server version. `PhoneNotifications` keeps the account it was turned on for and the newest id seen; sign-out forgets both. A check stays with the account it started with, and an expired sign-in never signs anybody out (`QuietAuth`).
+
 **Authentication**:
 - `POST /api/auth/login` - Returns `{ token: string, user: User }`
 - Token stored in `AuthRepository` and auto-injected via OkHttpClient interceptor
