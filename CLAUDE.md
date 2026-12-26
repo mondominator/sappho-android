@@ -137,6 +137,7 @@ All endpoints defined in `SapphoApi.kt` use relative paths. The base URL is dyna
 **Wishlist** (one per server, plain lines of text; `presentation/wishlist/`):
 - `GET/POST/PUT/DELETE /api/wishlist`, `PUT /api/wishlist/order`, `/api/wishlist/items`
 - A 404 from an older server hides it. It is also absent while private for a non-admin
+- A new line is a notification of type `wishlist_added` in the bell; a tap opens the wishlist above Collections, where it closes to when it is gone (`NotificationTarget`)
 
 **Authentication**:
 - `POST /api/auth/login` - Returns `{ token: string, user: User }`

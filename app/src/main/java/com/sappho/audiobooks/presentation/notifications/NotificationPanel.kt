@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Notifications
@@ -25,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import com.sappho.audiobooks.data.remote.NotificationItem
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.util.formatRelativeTime
-import org.json.JSONObject
 
 @Composable
 fun NotificationPanel(
@@ -156,6 +156,7 @@ private fun NotificationRow(
     ) {
         // Type icon
         val icon = when {
+            notification.type == NotificationTarget.WISHLIST_ADDED -> Icons.Outlined.Checklist
             notification.type.contains("collection", ignoreCase = true) ->
                 Icons.Outlined.Folder
             else -> Icons.AutoMirrored.Outlined.LibraryBooks
@@ -186,21 +187,5 @@ private fun NotificationRow(
                 style = MaterialTheme.typography.labelSmall
             )
         }
-    }
-}
-
-/**
- * Parse the metadata JSON string from a notification to extract navigation targets.
- * Returns a Pair of (audiobookId, collectionId) where -1 means not present.
- */
-fun parseNotificationMetadata(metadata: String?): Pair<Int, Int> {
-    if (metadata.isNullOrBlank()) return Pair(-1, -1)
-    return try {
-        val json = JSONObject(metadata)
-        val audiobookId = json.optInt("audiobook_id", -1)
-        val collectionId = json.optInt("collection_id", -1)
-        Pair(audiobookId, collectionId)
-    } catch (_: Exception) {
-        Pair(-1, -1)
     }
 }
