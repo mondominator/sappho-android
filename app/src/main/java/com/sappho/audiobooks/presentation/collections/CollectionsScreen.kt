@@ -47,6 +47,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.sappho.audiobooks.data.remote.Collection
 import com.sappho.audiobooks.presentation.theme.*
+import com.sappho.audiobooks.presentation.wishlist.WishlistCard
+import com.sappho.audiobooks.presentation.wishlist.WishlistSettingsDialog
+import com.sappho.audiobooks.presentation.wishlist.WishlistViewModel
 import com.sappho.audiobooks.util.HapticPatterns
 import kotlinx.coroutines.delay
 
@@ -54,15 +57,25 @@ import kotlinx.coroutines.delay
 @Composable
 fun CollectionsScreen(
     onCollectionClick: (Int) -> Unit = {},
+    onWishlistClick: () -> Unit = {},
     onBackClick: () -> Unit = {},
-    viewModel: CollectionsViewModel = hiltViewModel()
+    viewModel: CollectionsViewModel = hiltViewModel(),
+    wishlistViewModel: WishlistViewModel = hiltViewModel()
 ) {
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val serverUrl by viewModel.serverUrl.collectAsStateWithLifecycle()
     val isCreating by viewModel.isCreating.collectAsStateWithLifecycle()
+    val wishlistState by wishlistViewModel.state.collectAsStateWithLifecycle()
+    val wishlist = wishlistState.wishlist
+    val refresh = {
+        viewModel.refresh()
+        wishlistViewModel.load()
+    }
 
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateMenu by remember { mutableStateOf(false) }
+    var showCreateWishlistDialog by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
     var selectedCollections by remember { mutableStateOf(setOf<Int>()) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -85,7 +98,7 @@ fun CollectionsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refresh()
+                refresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -167,31 +180,52 @@ fun CollectionsScreen(
                             }
                         }
                     } else {
-                        // Create button
-                        IconButton(
-                            onClick = {
-                                buttonPressHaptic()
-                                showCreateDialog = true
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(SapphoInfo, CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Create Collection",
-                                tint = Color.White
-                            )
+                        // Create button; a choice of two while an admin can still make the wishlist
+                        Box {
+                            IconButton(
+                                onClick = {
+                                    buttonPressHaptic()
+                                    if (wishlistState.canCreate) showCreateMenu = true else showCreateDialog = true
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(SapphoInfo, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = if (wishlistState.canCreate) "Create" else "Create Collection",
+                                    tint = Color.White
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showCreateMenu,
+                                onDismissRequest = { showCreateMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("New Collection") },
+                                    onClick = {
+                                        showCreateMenu = false
+                                        showCreateDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New Wishlist") },
+                                    onClick = {
+                                        showCreateMenu = false
+                                        showCreateWishlistDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
             when {
-                isLoading && collections.isEmpty() -> {
+                (isLoading || !wishlistState.hasAnswered) && collections.isEmpty() && wishlist == null -> {
                     SkeletonCollectionGrid()
                 }
-                collections.isEmpty() -> {
+                collections.isEmpty() && wishlist == null -> {
                     // Empty state
                     Column(
                         modifier = Modifier
@@ -233,12 +267,17 @@ fun CollectionsScreen(
                             Spacer(modifier = Modifier.width(Spacing.XS))
                             Text("Create Collection")
                         }
+                        if (wishlistState.canCreate) {
+                            TextButton(onClick = { showCreateWishlistDialog = true }) {
+                                Text("Create Wishlist", color = SapphoInfo)
+                            }
+                        }
                     }
                 }
                 else -> {
                     PullToRefreshBox(
                         isRefreshing = isLoading,
-                        onRefresh = { viewModel.refresh() },
+                        onRefresh = refresh,
                         modifier = Modifier.fillMaxSize()
                     ) {
                         LazyVerticalGrid(
@@ -248,6 +287,14 @@ fun CollectionsScreen(
                             verticalArrangement = Arrangement.spacedBy(AdaptiveSpacing.gridSpacing),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            wishlist?.let {
+                                item(key = "wishlist") {
+                                    WishlistCard(wishlist = it, onClick = {
+                                        cardTapHaptic()
+                                        onWishlistClick()
+                                    })
+                                }
+                            }
                             itemsIndexed(collections) { index, collection ->
                                 CollectionCard(
                                     collection = collection,
@@ -295,6 +342,14 @@ fun CollectionsScreen(
                         }
                     }
                 }
+            )
+        }
+
+        if (showCreateWishlistDialog) {
+            WishlistSettingsDialog(
+                opened = null,
+                viewModel = wishlistViewModel,
+                onDismiss = { showCreateWishlistDialog = false }
             )
         }
 

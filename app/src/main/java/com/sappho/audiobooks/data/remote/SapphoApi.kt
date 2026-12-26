@@ -317,6 +317,34 @@ interface SapphoApi {
         @Part("author") author: RequestBody? = null
     ): Response<UploadResponse>
 
+    // Wishlist Endpoints. Older servers have none and answer 404.
+    @GET("api/wishlist")
+    suspend fun getWishlist(): Response<WishlistResponse>
+
+    @POST("api/wishlist")
+    suspend fun createWishlist(@Body request: WishlistSettingsRequest): Response<WishlistResponse>
+
+    @PUT("api/wishlist")
+    suspend fun updateWishlist(@Body request: WishlistSettingsRequest): Response<WishlistResponse>
+
+    @DELETE("api/wishlist")
+    suspend fun deleteWishlist(): Response<Unit>
+
+    @PUT("api/wishlist/order")
+    suspend fun reorderWishlist(@Body request: WishlistOrderRequest): Response<Unit>
+
+    @POST("api/wishlist/items")
+    suspend fun addWishlistItem(@Body request: WishlistItemRequest): Response<WishlistItem>
+
+    @PUT("api/wishlist/items/{id}")
+    suspend fun updateWishlistItem(
+        @Path("id") id: Int,
+        @Body request: WishlistItemRequest
+    ): Response<WishlistItem>
+
+    @DELETE("api/wishlist/items/{id}")
+    suspend fun removeWishlistItem(@Path("id") id: Int): Response<Unit>
+
     // Collections Endpoints
     @GET("api/collections")
     suspend fun getCollections(): Response<List<Collection>>
@@ -426,7 +454,7 @@ data class RegisterRequest(
     val email: String? = null
 )
 
-// Serializes to {"refreshToken":"..."} — camelCase, NO @SerializedName.
+// Serializes to {"refreshToken":"..."} — camelCase, NO @com.google.gson.annotations.SerializedName.
 data class RefreshTokenRequest(val refreshToken: String)
 
 data class LogoutRequest(val refreshToken: String?)
@@ -660,6 +688,42 @@ data class CollectionDetail(
     @com.google.gson.annotations.SerializedName("updated_at")
     val updatedAt: String?
 )
+
+/**
+ * The server's one wishlist: plain lines of text for books people would like.
+ * Not a collection, and never compared with the library.
+ */
+data class Wishlist(
+    val name: String,
+    @com.google.gson.annotations.SerializedName("is_public") val isPublic: Boolean,
+    /** An admin: may rename, publish, order and delete it, and change any line. */
+    @com.google.gson.annotations.SerializedName("can_manage") val canManage: Boolean,
+    val items: List<WishlistItem>
+)
+
+data class WishlistItem(
+    val id: Int,
+    val text: String,
+    /** Display name of the person who added it; null once their account is gone. */
+    @com.google.gson.annotations.SerializedName("added_by") val addedBy: String?,
+    @com.google.gson.annotations.SerializedName("can_edit") val canEdit: Boolean
+)
+
+/** `wishlist` is null when there is none, or when it is private and this person is not an admin. */
+data class WishlistResponse(
+    val wishlist: Wishlist?,
+    @com.google.gson.annotations.SerializedName("can_create") val canCreate: Boolean
+)
+
+/** A null value is left out of the JSON, so the server keeps what it has. */
+data class WishlistSettingsRequest(
+    val name: String? = null,
+    @com.google.gson.annotations.SerializedName("is_public") val isPublic: Boolean? = null
+)
+
+data class WishlistItemRequest(val text: String)
+
+data class WishlistOrderRequest(val order: List<Int>)
 
 data class CreateCollectionRequest(
     val name: String,

@@ -134,6 +134,10 @@ All endpoints defined in `SapphoApi.kt` use relative paths. The base URL is dyna
 **Cover images** (authenticated):
 - `GET /api/audiobooks/{id}/cover`
 
+**Wishlist** (one per server, plain lines of text; `presentation/wishlist/`):
+- `GET/POST/PUT/DELETE /api/wishlist`, `PUT /api/wishlist/order`, `/api/wishlist/items`
+- A 404 from an older server hides it. It is also absent while private for a non-admin
+
 **Authentication**:
 - `POST /api/auth/login` - Returns `{ token: string, user: User }`
 - Token stored in `AuthRepository` and auto-injected via OkHttpClient interceptor

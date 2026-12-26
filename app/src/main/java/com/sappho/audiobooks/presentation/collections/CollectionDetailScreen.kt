@@ -643,7 +643,7 @@ private fun EditCollectionDialog(
                                 color = SapphoText
                             )
                             Text(
-                                text = if (editIsPublic) "Anyone can view and add books"
+                                text = if (editIsPublic) "Everyone can view this collection"
                                        else "Only you can see this collection",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SapphoIconDefault
