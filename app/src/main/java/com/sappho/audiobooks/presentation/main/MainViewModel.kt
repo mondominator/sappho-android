@@ -310,11 +310,14 @@ class MainViewModel @Inject constructor(
                 val response = api.markNotificationRead(id)
                 if (response.isSuccessful) {
                     // Update local state
+                    val wasRead = _notifications.value.any { it.id == id && it.isRead == 1 }
                     _notifications.value = _notifications.value.map {
                         if (it.id == id) it.copy(isRead = 1) else it
                     }
-                    _unreadNotificationCount.value =
-                        (_unreadNotificationCount.value - 1).coerceAtLeast(0)
+                    if (!wasRead) {
+                        _unreadNotificationCount.value =
+                            (_unreadNotificationCount.value - 1).coerceAtLeast(0)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

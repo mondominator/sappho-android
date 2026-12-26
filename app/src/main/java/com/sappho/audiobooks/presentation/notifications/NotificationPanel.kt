@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
@@ -38,10 +39,8 @@ fun NotificationPanel(
         modifier = Modifier
             .width(320.dp)
             .heightIn(max = 480.dp)
-            .background(
-                color = SapphoSurface,
-                shape = RoundedCornerShape(8.dp)
-            )
+            .clip(RoundedCornerShape(8.dp))
+            .background(SapphoSurface)
             .border(
                 width = 1.dp,
                 color = SapphoSurfaceBorder,
