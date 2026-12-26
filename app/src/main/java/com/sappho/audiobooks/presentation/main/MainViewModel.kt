@@ -9,6 +9,7 @@ import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.domain.model.UploadState
 import com.sappho.audiobooks.domain.model.User
 import com.sappho.audiobooks.notifications.PhoneNotifications
+import com.sappho.audiobooks.presentation.notifications.BellState
 import com.sappho.audiobooks.service.UploadService
 import com.sappho.audiobooks.service.UploadServiceState
 import com.sappho.audiobooks.service.UploadStatus
@@ -81,6 +82,9 @@ class MainViewModel @Inject constructor(
 
     private val _notifications = MutableStateFlow<List<NotificationItem>>(emptyList())
     val notifications: StateFlow<List<NotificationItem>> = _notifications
+
+    private val _bellState = MutableStateFlow(BellState.LOADING)
+    val bellState: StateFlow<BellState> = _bellState
 
     init {
         _serverUrl.value = authRepository.getServerUrlSync()
@@ -295,8 +299,10 @@ class MainViewModel @Inject constructor(
 
     fun loadNotifications() {
         viewModelScope.launch {
+            _bellState.value = BellState.LOADING
             try {
                 val response = api.getNotifications(BELL_LIMIT)
+                _bellState.value = if (response.isSuccessful) BellState.LOADED else BellState.FAILED
                 if (response.isSuccessful) {
                     _notifications.value = response.body() ?: emptyList()
                     phoneNotifications.bellSeen(_notifications.value, BELL_LIMIT)
@@ -304,7 +310,7 @@ class MainViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Ignore errors
+                _bellState.value = BellState.FAILED
             }
         }
     }

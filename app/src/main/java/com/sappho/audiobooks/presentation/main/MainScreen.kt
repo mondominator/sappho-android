@@ -86,6 +86,7 @@ import com.sappho.audiobooks.presentation.player.MinimizedPlayerBar
 import com.sappho.audiobooks.service.AudioPlaybackService
 import com.sappho.audiobooks.service.PlayerState
 import com.sappho.audiobooks.cast.CastHelper
+import com.sappho.audiobooks.presentation.notifications.BellState
 import com.sappho.audiobooks.presentation.notifications.NotificationPanel
 import com.sappho.audiobooks.presentation.notifications.NotificationTarget
 import java.io.File
@@ -180,6 +181,7 @@ fun MainScreen(
     val notificationTap by viewModel.phoneNotifications.tap.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val bellState by viewModel.bellState.collectAsStateWithLifecycle()
 
     // Check if we should show navigation rail (tablets/landscape)
     val useNavigationRail = shouldShowNavigationRail()
@@ -245,6 +247,7 @@ fun MainScreen(
                         }
                     },
                     notifications = notifications,
+                    bellState = bellState,
                     onDismissNotificationPanel = { showNotificationPanel = false },
                     onMarkAllNotificationsRead = { viewModel.markAllNotificationsRead() },
                     onNotificationClick = { notification ->
@@ -1155,6 +1158,7 @@ fun TopBar(
     showNotificationPanel: Boolean = false,
     onNotificationBellClick: () -> Unit = {},
     notifications: List<com.sappho.audiobooks.data.remote.NotificationItem> = emptyList(),
+    bellState: BellState = BellState.LOADED,
     onDismissNotificationPanel: () -> Unit = {},
     onMarkAllNotificationsRead: () -> Unit = {},
     onNotificationClick: (com.sappho.audiobooks.data.remote.NotificationItem) -> Unit = {}
@@ -1387,6 +1391,7 @@ fun TopBar(
             ) {
                 NotificationPanel(
                     notifications = notifications,
+                    state = bellState,
                     onDismiss = onDismissNotificationPanel,
                     onMarkAllRead = onMarkAllNotificationsRead,
                     onNotificationClick = onNotificationClick

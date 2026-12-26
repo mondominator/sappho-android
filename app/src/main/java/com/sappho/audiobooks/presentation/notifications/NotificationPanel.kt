@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,15 +23,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sappho.audiobooks.data.remote.NotificationItem
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.util.formatRelativeTime
 
+/** What an empty list in the bell means. */
+enum class BellState { LOADING, LOADED, FAILED }
+
 @Composable
 fun NotificationPanel(
     notifications: List<NotificationItem>,
+    state: BellState,
     onDismiss: () -> Unit,
     onMarkAllRead: () -> Unit,
     onNotificationClick: (NotificationItem) -> Unit
@@ -80,7 +87,21 @@ fun NotificationPanel(
                     .background(SapphoSurfaceBorder)
             )
 
-            if (notifications.isEmpty()) {
+            if (notifications.isEmpty() && state == BellState.LOADING) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = SapphoInfo,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .semantics { contentDescription = "Loading notifications" }
+                    )
+                }
+            } else if (notifications.isEmpty()) {
                 // Empty state
                 Box(
                     modifier = Modifier
@@ -99,7 +120,7 @@ fun NotificationPanel(
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = "No notifications yet",
+                            text = if (state == BellState.FAILED) "Could not load notifications" else "No notifications yet",
                             color = SapphoTextMuted,
                             style = MaterialTheme.typography.bodyMedium
                         )
