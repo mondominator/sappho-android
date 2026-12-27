@@ -506,8 +506,9 @@ class LibraryViewModel @Inject constructor(
                 val errors = mutableListOf<String>()
 
                 // Server limits to 100 per batch, so chunk large selections
+                val session = authRepository.currentSession()
                 for (chunk in ids.chunked(100)) {
-                    val response = api.batchDelete(BatchDeleteRequest(chunk))
+                    val response = OneAccount.run(session) { api.batchDelete(BatchDeleteRequest(chunk)) }
                     if (response.isSuccessful) {
                         totalDeleted += response.body()?.count ?: chunk.size
                     } else {
@@ -612,7 +613,9 @@ class LibraryViewModel @Inject constructor(
             val filter = _sourceFilter.value
             val source = filter.takeUnless { it == SOURCE_ALL }
             // Paged: one big request is clamped to 2000 books by the server.
-            val catalog = com.sappho.audiobooks.data.remote.fetchAllAudiobooks(api, source)
+            val catalog = OneAccount.run(authRepository.currentSession()) {
+                com.sappho.audiobooks.data.remote.fetchAllAudiobooks(api, source)
+            }
             // The filter changed while this request was in flight: the newer load wins.
             if (filter != _sourceFilter.value) return
             if (catalog != null) {

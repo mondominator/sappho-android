@@ -34,6 +34,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.sappho.audiobooks.R
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
@@ -855,7 +856,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         android.util.Log.d("AudioPlaybackService", "Adopting session playback of ${audiobook.id}")
         playerState.updateAudiobook(audiobook)
         audiobook.duration?.takeIf { it > 0 }?.let { playerState.updateDuration(it.toLong()) }
-        isPlayingLocalFile = downloadManager.getLocalFilePath(audiobook.id)?.let { File(it).exists() } == true
         loadCoverBitmap(audiobook)
         applySavedPlaybackSpeed()
         playbackSessionStartTime = System.currentTimeMillis()
@@ -1328,7 +1328,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         loadCoverBitmap(audiobook)
 
         val mediaItem = buildPlayableMediaItem(audiobook)
-        isPlayingLocalFile = hasLocalFile
         // Not logging the URI itself: file paths and server URLs stay out of logcat
         android.util.Log.d("AudioPlaybackService", if (hasLocalFile) "Using local file" else "Streaming audiobook ${audiobook.id} from server")
 
@@ -1557,25 +1556,31 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     downloadManager.saveOfflineProgress(book.id, position)
                 }
 
-                try {
-                    api.updateProgress(
-                        book.id,
-                        ProgressUpdateRequest(
-                            position = position,
-                            completed = 0,
-                            state = if (playerState.isPlaying.value) "playing" else "paused"
+                val session = authRepository.currentSession()
+                val hasServerIt = try {
+                    OneAccount.run(session) {
+                        api.updateProgress(
+                            book.id,
+                            ProgressUpdateRequest(
+                                position = position,
+                                completed = 0,
+                                state = if (playerState.isPlaying.value) "playing" else "paused"
+                            )
                         )
-                    )
-                    // Successfully synced - clear any pending progress for this book
-                    downloadManager.clearPendingProgress(book.id)
+                    }.isSuccessful
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!respectDelayGuard || isPlayingLocalFile) {
-                        // Pause/stop event or offline — save locally for later sync
-                        downloadManager.saveOfflineProgress(book.id, position)
-                    }
                     android.util.Log.w("AudioPlaybackService", "Progress sync failed", e)
+                    false
+                }
+                // The queue is that of whoever is signed in now.
+                if (authRepository.getAccountKeySync() != session?.account) return@launch
+                if (hasServerIt) {
+                    downloadManager.clearPendingProgress(book.id)
+                } else if (respectDelayGuard) {
+                    // Not saved before it was sent, see above
+                    downloadManager.saveOfflineProgress(book.id, position)
                 }
             }
         }

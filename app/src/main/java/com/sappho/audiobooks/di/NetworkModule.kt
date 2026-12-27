@@ -3,6 +3,7 @@ package com.sappho.audiobooks.di
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.QuietAuth
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.remote.TokenAuthenticator
@@ -26,6 +27,7 @@ import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
@@ -48,6 +50,7 @@ object NetworkModule {
 
     /** Enough of a 401 body to read its JSON `code`. */
     private const val ERROR_BODY_PEEK_BYTES = 4096L
+    private const val CHECK_TIMEOUT_SECONDS = 15
 
     /**
      * True for hosts on a private/local network where the dynamic-URL rewrite
@@ -183,9 +186,14 @@ object NetworkModule {
 
         // Address and token are taken together, now, and the request stays with
         // them: TokenAuthenticator and authErrorInterceptor read the tag.
-        val session = original.tag(Session::class.java)
-            ?: original.tag(QuietAuth::class.java)?.session
-            ?: authRepository.currentSession()
+        val startedFor = original.tag(Session::class.java)
+        val session = when {
+            startedFor == null -> original.tag(QuietAuth::class.java)?.session ?: authRepository.currentSession()
+            !addAuthHeader -> startedFor
+            // Part of a longer job: with its token as it is now, or not at all.
+            else -> authRepository.currentSession()?.takeIf { it.isSameSignIn(startedFor) }
+                ?: throw IOException("Signed out, or signed in as somebody else")
+        }
         val serverUrl = session?.serverUrl ?: authRepository.getServerUrlSync()
         val serverHost = serverUrl?.toHttpUrlOrNull()?.host
 
@@ -217,7 +225,13 @@ object NetworkModule {
                 withAuth(original.newBuilder()).build()
             }
 
-            chain.proceed(request)
+            // Nobody waits for a check in the background, and the phone gives it
+            // little time. A refresh has a client, and so a wait, of its own.
+            val isCheck = original.tag(QuietAuth::class.java) != null
+            val patience = if (!isCheck) chain else chain
+                .withConnectTimeout(CHECK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .withReadTimeout(CHECK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            patience.proceed(request)
         }
     }
 
@@ -320,7 +334,7 @@ object NetworkModule {
         // serverUrlInterceptor rewrites every request to the stored server URL.
         return Retrofit.Builder()
             .baseUrl(PLACEHOLDER_BASE_URL)
-            .client(okHttpClient)
+            .callFactory(OneAccount.callFactory(okHttpClient))
             .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
     }

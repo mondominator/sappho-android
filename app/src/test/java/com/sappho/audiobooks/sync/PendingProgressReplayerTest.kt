@@ -4,6 +4,8 @@ import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
+import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.download.PendingProgress
 import io.mockk.coEvery
@@ -21,7 +23,10 @@ class PendingProgressReplayerTest {
 
     private val api = mockk<SapphoApi>()
     private val downloadManager = mockk<DownloadManager>(relaxed = true)
-    private val replayer = PendingProgressReplayer(api, downloadManager)
+    private val authRepository = mockk<AuthRepository> {
+        every { currentSession() } returns Session("s", "token", "s#1")
+    }
+    private val replayer = PendingProgressReplayer(api, downloadManager, authRepository)
     private val entry = PendingProgress(audiobookId = 7, position = 1200, timestamp = 1L, accountKey = "s#1")
 
     @Test

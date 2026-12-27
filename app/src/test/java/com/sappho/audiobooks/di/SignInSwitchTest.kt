@@ -206,6 +206,30 @@ class SignInSwitchTest {
     }
 
     @Test
+    fun `a check does not wait long, but lets the refresh finish`() {
+        val waits = mutableMapOf<String, Pair<Int, Int>>()
+        val context: Application = ApplicationProvider.getApplicationContext()
+        val gson = NetworkModule.provideGson()
+        val refreshClient = NetworkModule.provideRefreshOkHttpClient(context, auth)
+        val watched = NetworkModule.provideOkHttpClient(context, auth, NetworkModule.provideRefreshApi(refreshClient, gson))
+            .newBuilder()
+            .addInterceptor { chain ->
+                waits[chain.request().url.encodedPath] = chain.connectTimeoutMillis() to chain.readTimeoutMillis()
+                chain.proceed(chain.request())
+            }
+            .build()
+        api = NetworkModule.provideSapphoApi(NetworkModule.provideRetrofit(watched, gson, context))
+
+        check()
+        request()
+
+        assertThat(waits["/api/notifications"]).isEqualTo(15_000 to 15_000)
+        assertThat(waits["/api/notifications/5/read"]).isEqualTo(60_000 to 300_000)
+        assertThat(watched.callTimeoutMillis).isEqualTo(0)
+        assertThat(refreshClient.readTimeoutMillis).isEqualTo(60_000)
+    }
+
+    @Test
     fun `a refused refresh signs nobody out`() {
         refreshStatus = 401
         assertThat(check()).isEqualTo(401)

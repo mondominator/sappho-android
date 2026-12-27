@@ -2,6 +2,7 @@ package com.sappho.audiobooks.presentation.wishlist
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.remote.Wishlist
 import com.sappho.audiobooks.data.remote.WishlistItem
@@ -106,11 +107,12 @@ class WishlistViewModel @Inject constructor(
         if (_state.value.isAdding) return
         val line = text.oneSpaced()
         viewModelScope.launch {
+            val session = authRepository.currentSession()
             _state.update { it.copy(isAdding = true, error = null) }
             try {
                 if (!wasSavedBefore(line)) {
                     unconfirmed.getOrPut(line) { _state.value.wishlist?.items.orEmpty().map { it.id }.toSet() }
-                    val added = api.addWishlistItem(WishlistItemRequest(text.trim())).required()
+                    val added = OneAccount.run(session) { api.addWishlistItem(WishlistItemRequest(text.trim())) }.required()
                     unconfirmed.remove(line)
                     changesSaved++
                     updateItems { it.with(added) }
