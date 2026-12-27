@@ -99,6 +99,7 @@ class DownloadService : Service() {
         private const val EXTRA_AUDIOBOOK_ID = "audiobook_id"
         private const val EXTRA_AUDIOBOOK_TITLE = "audiobook_title"
         private const val EXTRA_AUDIOBOOK_AUTHOR = "audiobook_author"
+        private const val EXTRA_ACCOUNT = "account"
 
         // Retries of a dropped connection, each resuming from the bytes on disk.
         private const val MAX_ATTEMPTS = 5
@@ -107,12 +108,14 @@ class DownloadService : Service() {
         fun startDownload(context: Context, audiobook: Audiobook) =
             startDownload(context, audiobook.id, audiobook.title, audiobook.author.orEmpty())
 
-        fun startDownload(context: Context, audiobookId: Int, title: String, author: String) {
+        /** For the person with this account; for whoever is signed in when null. */
+        fun startDownload(context: Context, audiobookId: Int, title: String, author: String, account: String? = null) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START_DOWNLOAD
                 putExtra(EXTRA_AUDIOBOOK_ID, audiobookId)
                 putExtra(EXTRA_AUDIOBOOK_TITLE, title)
                 putExtra(EXTRA_AUDIOBOOK_AUTHOR, author)
+                putExtra(EXTRA_ACCOUNT, account)
             }
             context.startForegroundService(intent)
         }
@@ -146,7 +149,10 @@ class DownloadService : Service() {
                 val author = intent.getStringExtra(EXTRA_AUDIOBOOK_AUTHOR) ?: ""
                 // Always satisfy startForegroundService(), even for a bad id.
                 startForeground(NOTIFICATION_ID, createNotification(title, author, 0))
-                if (audiobookId != -1) enqueue(audiobookId, title, author)
+                if (audiobookId != -1) {
+                    val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: authRepository.getAccountKeySync()
+                    enqueue(DownloadRequest(audiobookId, title, author, account))
+                }
                 stopIfIdle()
             }
             ACTION_CANCEL_DOWNLOAD -> {
@@ -159,8 +165,8 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun enqueue(audiobookId: Int, title: String, author: String) {
-        val request = DownloadRequest(audiobookId, title, author, authRepository.getAccountKeySync())
+    private fun enqueue(request: DownloadRequest) {
+        val audiobookId = request.audiobookId
         synchronized(lock) {
             requests[audiobookId] = request
             val result = queue.enqueue(audiobookId)

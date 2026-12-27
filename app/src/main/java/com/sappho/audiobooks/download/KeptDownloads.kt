@@ -52,7 +52,7 @@ class KeptDownloads @Inject constructor(
         }
         for (request in again) {
             try {
-                DownloadService.startDownload(context, request.audiobookId, request.title, request.author)
+                DownloadService.startDownload(context, request.audiobookId, request.title, request.author, account)
             } catch (e: IllegalStateException) {
                 // Not allowed while the app is in the background; people sign in when it is open.
                 Log.w(TAG, "Could not go on with the download of book ${request.audiobookId}", e)

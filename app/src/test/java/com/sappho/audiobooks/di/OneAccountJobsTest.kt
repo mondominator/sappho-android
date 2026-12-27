@@ -102,7 +102,9 @@ class OneAccountJobsTest {
         UploadService.resetState()
     }
 
-    private fun address() = server.url("/").toString().trimEnd('/')
+    /** Of another server. */
+    @Volatile private var otherAddress: String? = null
+    private fun address() = otherAddress ?: server.url("/").toString().trimEnd('/')
 
     private fun signIn(next: String?) {
         token = next
@@ -263,6 +265,41 @@ class OneAccountJobsTest {
     }
 
     @Test
+    fun `after signing out on purpose and in again, a refused sign-in keeps them as before`() {
+        kept.forget()
+        signIn(null)
+        signIn("mine")
+        downloadThree(onFirst = { signIn(null) })
+        signIn("mine")
+        assertThat(startedAgain()).containsExactly("1 Book 1", "2 Book 2", "3 Book 3").inOrder()
+    }
+
+    @Test
+    fun `the same user number on another server is somebody else`() {
+        downloadThree(onFirst = { signIn(null) })
+        otherAddress = "http://other.example"
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+        signIn(null)
+        otherAddress = null
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+    }
+
+    @Test
+    fun `a download that goes on is not made as somebody who signed in meanwhile`() {
+        downloadThree(onFirst = { signIn(null) })
+        signIn("mine")
+        val again = generateSequence { shadowOf(context).nextStartedService }.toList()
+        assertThat(again).hasSize(3)
+        asked.clear()
+        signIn("theirs")
+        again.forEach { service.onStartCommand(it, 0, 9) }
+        idle(seconds = 2)
+        assertThat(asked).isEmpty()
+    }
+
+    @Test
     fun `a cancelled download is not kept`() {
         downloadThree(onFirst = {}, afterwards = {}, cancel = true)
         signIn(null)
@@ -270,9 +307,19 @@ class OneAccountJobsTest {
         assertThat(startedAgain()).isEmpty()
     }
 
+    private lateinit var service: DownloadService
+
+    private fun idle(seconds: Long) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+        while (System.nanoTime() < end) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+    }
+
     private fun downloadThree(onFirst: () -> Unit, afterwards: () -> Unit = {}, cancel: Boolean = false) {
         every { downloads.downloadsDirForCurrentAccount() } answers { account?.let { tmp.root } }
-        val service = Robolectric.buildService(DownloadService::class.java).get()
+        service = Robolectric.buildService(DownloadService::class.java).get()
         inject(service, "authRepository", auth)
         inject(service, "downloadManager", downloads)
         inject(service, "api", api)
@@ -305,11 +352,7 @@ class OneAccountJobsTest {
         allWait.countDown()
         waitUntil { cancel || token != "mine" || authError.value }
         afterwards()
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-        while (System.nanoTime() < end) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
+        idle(seconds = 4)
     }
 
     // Many books at once
