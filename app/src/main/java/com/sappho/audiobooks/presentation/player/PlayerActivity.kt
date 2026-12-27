@@ -10,9 +10,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -677,12 +674,10 @@ fun PlayerScreen(
 
                     // Progress slider - MOVED BELOW BUTTONS
                     // Use local state for smooth dragging, only seek on release
-                    var isDragging by remember { mutableStateOf(false) }
-                    var dragPosition by remember { mutableFloatStateOf(0f) }
-                    var wasPlayingBeforeDrag by remember { mutableStateOf(false) }
+                    val seekDrag = remember { SeekDragState() }
 
                     // The displayed position: use drag position while dragging, actual position otherwise
-                    val displayedPosition = if (isDragging) dragPosition else currentPosition.toFloat()
+                    val displayedPosition = seekDrag.shown(currentPosition.toFloat())
 
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Time popup while dragging
@@ -692,7 +687,7 @@ fun PlayerScreen(
                                 .height(40.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isDragging) {
+                            if (seekDrag.isDragging) {
                                 // Show popup with seek time while dragging
                                 Box(
                                     modifier = Modifier
@@ -701,7 +696,7 @@ fun PlayerScreen(
                                         .padding(horizontal = 16.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        text = formatTime(dragPosition.toLong()),
+                                        text = formatTime(seekDrag.position.toLong()),
                                         style = MaterialTheme.typography.titleLarge,
                                         color = SapphoInfo
                                     )
@@ -716,7 +711,7 @@ fun PlayerScreen(
                             Text(
                                 text = formatTime(displayedPosition.toLong()),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isDragging) SapphoInfo else SapphoIconDefault
+                                color = if (seekDrag.isDragging) SapphoInfo else SapphoIconDefault
                             )
                             Text(
                                 text = formatTime(duration),
@@ -725,104 +720,17 @@ fun PlayerScreen(
                             )
                         }
 
-                        // Animated gradient for progress fill
-                        val progressTransition = rememberInfiniteTransition(label = "progress")
-                        val progressGradientPhase by progressTransition.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(2000, easing = LinearEasing),
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "progressGradient"
-                        )
-                        val thumbGlowAlpha by progressTransition.animateFloat(
-                            initialValue = 0.2f,
-                            targetValue = 0.6f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(3000, easing = FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "thumbGlow"
-                        )
-
-                        // Material 3 1.5 keeps custom thumbs and tracks only on the
-                        // state-based Slider.
-                        val seekRange = 0f..duration.toFloat().coerceAtLeast(1f)
-                        val seekValue = if (duration > 0) displayedPosition else 0f
-                        val seekState = remember(seekRange) {
-                            SliderState(value = seekValue, trackRange = seekRange)
-                        }
-                        seekState.value = seekValue
-
-                        Slider(
-                            state = seekState,
-                            onValueChange = { newValue ->
-                                if (!isDragging) {
-                                    // Capture playing state when drag starts
-                                    wasPlayingBeforeDrag = isPlaying
-                                }
-                                isDragging = true
-                                dragPosition = newValue
-                            },
-                            onValueChangeFinished = {
+                        PlayerSeekBar(
+                            position = currentPosition.toFloat(),
+                            duration = duration,
+                            isPlaying = isPlaying,
+                            drag = seekDrag,
+                            onValueChangeFinished = { seekPosition, wasPlaying ->
                                 // Seek to position, only resume playback if it was playing before
-                                if (wasPlayingBeforeDrag) {
-                                    playbackController.seekToAndPlay(dragPosition.toLong())
+                                if (wasPlaying) {
+                                    playbackController.seekToAndPlay(seekPosition.toLong())
                                 } else {
-                                    playbackController.seekTo(dragPosition.toLong())
-                                }
-                                isDragging = false
-                            },
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isPlaying) SapphoSuccess else SapphoInfo)
-                                        .then(
-                                            if (isPlaying) {
-                                                Modifier.drawBehind {
-                                                    drawCircle(
-                                                        color = SapphoSuccess.copy(alpha = thumbGlowAlpha),
-                                                        radius = size.maxDimension / 1.2f
-                                                    )
-                                                }
-                                            } else Modifier
-                                        )
-                                )
-                            },
-                            track = { sliderState ->
-                                val fraction = if (sliderState.trackRange.endInclusive > sliderState.trackRange.start) {
-                                    (sliderState.value - sliderState.trackRange.start) /
-                                    (sliderState.trackRange.endInclusive - sliderState.trackRange.start)
-                                } else 0f
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(SapphoProgressTrack)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(fraction)
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(
-                                                if (isPlaying) {
-                                                    Brush.horizontalGradient(
-                                                        colors = listOf(SapphoInfo, SapphoSuccess, SapphoInfo),
-                                                        startX = -200f + progressGradientPhase * 800f,
-                                                        endX = 200f + progressGradientPhase * 800f
-                                                    )
-                                                } else {
-                                                    Brush.horizontalGradient(
-                                                        colors = listOf(SapphoInfo, SapphoInfo)
-                                                    )
-                                                }
-                                            )
-                                    )
+                                    playbackController.seekTo(seekPosition.toLong())
                                 }
                             }
                         )
