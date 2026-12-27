@@ -491,4 +491,63 @@ class AuthRepositoryTest {
         assertThat(result.name).isEqualTo("cached_avatar.jpg")
         assertThat(result.parent).isEqualTo("/test/files")
     }
+
+    // The phone's key store is out of order for a moment
+
+    private fun keyStoreFails(fails: () -> Boolean) {
+        every {
+            EncryptedSharedPreferences.create(
+                any<Context>(),
+                any<String>(),
+                any(),
+                any<EncryptedSharedPreferences.PrefKeyEncryptionScheme>(),
+                any<EncryptedSharedPreferences.PrefValueEncryptionScheme>()
+            )
+        } answers {
+            if (fails()) throw java.security.KeyStoreException("busy")
+            securePrefs
+        }
+    }
+
+    private fun storedSignIn(): File {
+        val home = java.nio.file.Files.createTempDirectory("app").toFile()
+        every { filesDir.parent } returns home.path
+        every { context.filesDir } returns File(home, "files")
+        return File(home, "shared_prefs/secure_prefs.xml").apply {
+            parentFile!!.mkdirs()
+            writeText("sign-in")
+        }
+    }
+
+    @Test
+    fun `a stored sign-in survives a key store that fails`() {
+        val stored = storedSignIn()
+        every { securePrefs.getString("auth_token", null) } returns "token"
+        every { plainPrefs.getString("server_url", null) } returns "https://books.example"
+        var left = 5
+        keyStoreFails { left-- > 0 }
+
+        val started = AuthRepository(context)
+
+        assertThat(stored.exists()).isTrue()
+        assertThat(started.isAuthenticated.value).isFalse()
+        // It works again: signed in as before
+        repeat(5) { started.getTokenSync() }
+        assertThat(started.getTokenSync()).isEqualTo("token")
+        assertThat(started.isAuthenticated.value).isTrue()
+        assertThat(stored.exists()).isTrue()
+    }
+
+    @Test
+    fun `signing in starts over when the stored sign-in cannot be read`() {
+        val stored = storedSignIn()
+        keyStoreFails { stored.exists() }
+        val started = AuthRepository(context)
+        assertThat(stored.exists()).isTrue()
+
+        started.saveToken("new")
+
+        assertThat(stored.exists()).isFalse()
+        verify { secureEditor.putString("auth_token", "new") }
+    }
 }
