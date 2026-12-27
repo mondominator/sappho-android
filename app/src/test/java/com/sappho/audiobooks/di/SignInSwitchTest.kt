@@ -91,7 +91,7 @@ class SignInSwitchTest {
                 asked += "$name refresh ${Regex("refresh-[a-z0-9]+").find(request.body.readUtf8())?.value}"
                 onRefresh()
                 return MockResponse().setResponseCode(refreshStatus)
-                    .setBody("""{"token":"new","refreshToken":"refresh-2"}""")
+                    .setBody(if (refreshStatus == 200) """{"token":"new","refreshToken":"refresh-2"}""" else """{"error":"No"}""")
             }
             asked += "$name ${request.path} ${request.getHeader("Authorization")}"
             if (request.getHeader("Authorization") == "Bearer old") {
@@ -140,10 +140,10 @@ class SignInSwitchTest {
     }
 
     @Test
-    fun `an ordinary request - a refused replay signs out`() {
+    fun `an ordinary request - a refused replay keeps the sign-in`() {
         replayStatus = 401
         assertThat(request()).isEqualTo(401)
-        verify { auth.triggerAuthError() }
+        assertNobodyWasSignedOut()
     }
 
     @Test

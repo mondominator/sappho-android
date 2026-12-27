@@ -4,8 +4,10 @@ import android.util.Log
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.Session
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import com.sappho.audiobooks.util.AuthErrorPolicy
 import okhttp3.Authenticator
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
@@ -28,8 +30,16 @@ class TokenAuthenticator(
     private val refreshApi: SapphoApi
 ) : Authenticator {
 
-    @Synchronized
+    /** How many refreshes are over, and the last one if it failed: its refresh token and why. */
+    private val refreshes = AtomicInteger()
+    private var failure: Pair<String, IOException>? = null
+
     override fun authenticate(route: Route?, response: Response): Request? {
+        val before = refreshes.get()
+        return synchronized(this) { renew(response, before) }
+    }
+
+    private fun renew(response: Response, before: Int): Request? {
         // A 401 from login/MFA/refresh means wrong credentials: refreshing an
         // old session's token and retrying the login would be wrong.
         if (AuthErrorPolicy.isCredentialRequest(response.request.url.encodedPath)) {
@@ -68,11 +78,17 @@ class TokenAuthenticator(
             return null
         }
 
+        // One that failed while this request was waiting for it was its refresh too.
+        failure?.let { (token, cause) ->
+            if (refreshes.get() != before && token == refreshToken) throw IOException("Token refresh failed", cause)
+        }
+
+        failure = null
         return try {
             val refreshResponse = refreshApi.refreshTokenCall(RefreshTokenRequest(refreshToken), sentWith).execute()
             val body = refreshResponse.body()
             val newToken = body?.token
-            if (refreshResponse.isSuccessful && newToken != null) {
+            if (refreshResponse.isSuccessful && !newToken.isNullOrEmpty()) {
                 if (!authRepository.rotateTokens(refreshToken, newToken, body.refreshToken)) {
                     throw IOException("Signed out during the token refresh")
                 }
@@ -80,7 +96,7 @@ class TokenAuthenticator(
                 response.request.newBuilder()
                     .header("Authorization", "Bearer $newToken")
                     .build()
-            } else if (refreshResponse.code() == 401 || refreshResponse.code() == 403) {
+            } else if (isRefusal(refreshResponse, sentWith)) {
                 // Definitive rejection: the refresh token itself is invalid/revoked.
                 // Clearing tokens (and letting the final 401 drive logout) is correct.
                 Log.d(TAG, "Refresh token rejected (code=${refreshResponse.code()})")
@@ -89,7 +105,8 @@ class TokenAuthenticator(
                 }
                 null
             } else {
-                // Transient server failure (5xx, restart, proxy error). Do NOT destroy
+                // Transient server failure (5xx, restart), or an answer that is not
+                // the server's (proxy, sign-in page of a network). Do NOT destroy
                 // valid credentials — fail this call as a network error so the final
                 // 401 never reaches the logout-trigger interceptor, and a later
                 // request can retry the refresh.
@@ -102,8 +119,24 @@ class TokenAuthenticator(
             // the next request retries the refresh. (Returning null here would surface
             // the original 401 and log the user out via the auth-error interceptor.)
             Log.w(TAG, "Token refresh network failure; keeping tokens for retry", e)
+            failure = refreshToken to e
             throw e
+        } catch (e: RuntimeException) {
+            // Not JSON, or not what the server sends. OkHttp passes on only an
+            // IOException as a failed call; anything else ends the app.
+            Log.w(TAG, "Token refresh answer unreadable; keeping tokens for retry", e)
+            throw IOException("Token refresh answer unreadable", e).also { failure = refreshToken to it }
+        } finally {
+            refreshes.incrementAndGet()
         }
+    }
+
+    /** The server's own no; sent on to another address, the answer is somebody else's. */
+    private fun isRefusal(answer: retrofit2.Response<*>, sentWith: Session): Boolean {
+        val url = answer.raw().request.url
+        return url.host == sentWith.serverUrl.toHttpUrlOrNull()?.host &&
+            url.encodedPath.endsWith("/api/auth/refresh") &&
+            AuthErrorPolicy.isRefreshRefused(answer.code(), answer.errorBody()?.string())
     }
 
     private fun responseCount(response: Response): Int {

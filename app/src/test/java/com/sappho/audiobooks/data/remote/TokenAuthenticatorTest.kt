@@ -39,7 +39,7 @@ class TokenAuthenticatorTest {
         authRepository = mockk(relaxed = true)
         every { authRepository.rotateTokens(any(), any(), any()) } returns true
         every { authRepository.currentSession() } answers {
-            authRepository.getTokenSync()?.let { Session("https://books.example", it, "https://books.example#1") }
+            authRepository.getTokenSync()?.let { Session(mockWebServer.url("/").toString().trimEnd('/'), it, "https://books.example#1") }
         }
 
         // Refresh API on the same server, no auth header (matches production wiring).
@@ -115,7 +115,7 @@ class TokenAuthenticatorTest {
 
         // 401 for the protected call, 401 for the refresh
         mockWebServer.enqueue(MockResponse().setResponseCode(401))
-        mockWebServer.enqueue(MockResponse().setResponseCode(401))
+        mockWebServer.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"Invalid or expired refresh token"}"""))
 
         // When
         val response = client.newCall(protectedRequest()).execute()
@@ -177,7 +177,7 @@ class TokenAuthenticatorTest {
 
         // 401 for the protected call, 403 from the refresh endpoint (token revoked)
         mockWebServer.enqueue(MockResponse().setResponseCode(401))
-        mockWebServer.enqueue(MockResponse().setResponseCode(403))
+        mockWebServer.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"Invalid or expired refresh token"}"""))
 
         // When
         val response = client.newCall(protectedRequest()).execute()

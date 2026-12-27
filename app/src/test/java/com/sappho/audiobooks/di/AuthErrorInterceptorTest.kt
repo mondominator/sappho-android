@@ -32,6 +32,7 @@ class AuthErrorInterceptorTest {
         authRepository = mockk(relaxed = true)
         every { authRepository.getServerUrlSync() } returns mockWebServer.url("/").toString().trimEnd('/')
         every { authRepository.currentSession() } returns session
+        every { authRepository.getRefreshTokenSync() } returns null
         client = OkHttpClient.Builder()
             .addInterceptor(NetworkModule.authErrorInterceptor(authRepository))
             .build()

@@ -236,26 +236,31 @@ object NetworkModule {
     }
 
     /**
-     * Signs the user out on a 401 from our own server, and on nothing else.
+     * Signs the user out when our own server refused to renew the token
+     * ([TokenAuthenticator] has cleared it then), or refused one that cannot be
+     * renewed. Any other 401 is about the request, or not from the server.
      * Linked-server failures (502/503/404/409 with a REMOTE_* code) are about
      * another server and must never log out or clear tokens: see [AuthErrorPolicy].
      */
     internal fun authErrorInterceptor(authRepository: AuthRepository) = Interceptor { chain ->
         val response = chain.proceed(chain.request())
         if (response.code == 401 && chain.request().tag(QuietAuth::class.java) == null) {
+            val body = response.peekBody(ERROR_BODY_PEEK_BYTES).string()
             val shouldLogout = AuthErrorPolicy.shouldLogout(
                 statusCode = response.code,
                 requestHost = chain.request().url.host,
                 serverHost = authRepository.getServerUrlSync()?.toHttpUrlOrNull()?.host,
-                errorCode = parseApiErrorCode(response.peekBody(ERROR_BODY_PEEK_BYTES).string()),
+                errorCode = parseApiErrorCode(body),
                 requestPath = chain.request().url.encodedPath
             )
-            // Token expired or invalid - trigger auth error, unless somebody
-            // else has signed in since the request was sent.
+            // Unless somebody else has signed in since the request was sent.
             val sentWith = chain.request().tag(Session::class.java)
             val now = authRepository.currentSession()
-            val isSame = now == null || (sentWith != null && now.isSameSignIn(sentWith))
-            if (shouldLogout && isSame) authRepository.triggerAuthError()
+            val isOver = now == null || (
+                sentWith != null && now.isSameSignIn(sentWith) &&
+                    authRepository.getRefreshTokenSync() == null && AuthErrorPolicy.isFromServer(body)
+                )
+            if (shouldLogout && isOver) authRepository.triggerAuthError()
         }
         response
     }

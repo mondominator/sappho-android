@@ -1,5 +1,7 @@
 package com.sappho.audiobooks.util
 
+import com.google.gson.JsonParser
+
 /**
  * Error codes the server (0.16.0+) returns when a request for a book mirrored
  * from a linked server fails on the linked side. None of them mean our own
@@ -40,6 +42,7 @@ object RemoteErrors {
  */
 object AuthErrorPolicy {
     private const val HTTP_UNAUTHORIZED = 401
+    private const val HTTP_FORBIDDEN = 403
 
     /**
      * Endpoints whose 401 means "these credentials are wrong", not "your
@@ -58,6 +61,21 @@ object AuthErrorPolicy {
 
     fun isCredentialRequest(requestPath: String?): Boolean =
         requestPath != null && requestPath.trimEnd('/') in CREDENTIAL_PATHS
+
+    /**
+     * Whether the answer to a token refresh is the server's definite no. Every
+     * other failure (no connection, 5xx, 429, a page from a proxy or from the
+     * network's sign-in) says nothing about the session, which then stays.
+     */
+    fun isRefreshRefused(statusCode: Int, body: String?): Boolean =
+        (statusCode == HTTP_UNAUTHORIZED || statusCode == HTTP_FORBIDDEN) && isFromServer(body)
+
+    /** The server gives its reason as JSON: `{"error": "..."}`. */
+    fun isFromServer(body: String?): Boolean = try {
+        JsonParser.parseString(body.orEmpty()).asJsonObject.get("error").asJsonPrimitive.isString
+    } catch (_: RuntimeException) {
+        false
+    }
 
     fun shouldLogout(
         statusCode: Int,
