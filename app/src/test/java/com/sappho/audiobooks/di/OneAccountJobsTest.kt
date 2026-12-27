@@ -11,6 +11,7 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.KeptDownloads
 import com.sappho.audiobooks.download.PendingProgress
 import com.sappho.audiobooks.presentation.library.LibraryViewModel
 import com.sappho.audiobooks.service.DownloadService
@@ -58,6 +59,9 @@ class OneAccountJobsTest {
     private val auth = mockk<AuthRepository>(relaxed = true)
     private val downloads = mockk<DownloadManager>(relaxed = true)
     private val isAuthenticated = MutableStateFlow(true)
+    private val authError = MutableStateFlow(false)
+    private val accountListeners = mutableListOf<() -> Unit>()
+    private lateinit var kept: KeptDownloads
     private lateinit var client: OkHttpClient
     private lateinit var api: SapphoApi
 
@@ -83,6 +87,9 @@ class OneAccountJobsTest {
         every { auth.getAccountKeySync() } answers { account }
         every { auth.currentSession() } answers { token?.let { Session(address(), it, account) } }
         every { auth.isAuthenticated } returns isAuthenticated
+        every { auth.authError } returns authError
+        every { auth.addAccountChangeListener(capture(accountListeners)) } returns Unit
+        kept = KeptDownloads(context, auth)
         val gson = NetworkModule.provideGson()
         client = NetworkModule.provideOkHttpClient(context, auth, mockk())
         api = NetworkModule.provideSapphoApi(NetworkModule.provideRetrofit(client, gson, context))
@@ -100,6 +107,7 @@ class OneAccountJobsTest {
     private fun signIn(next: String?) {
         token = next
         isAuthenticated.value = next != null
+        accountListeners.forEach { it() }
     }
 
     private fun waitUntil(condition: () -> Boolean) {
@@ -209,13 +217,67 @@ class OneAccountJobsTest {
         for (id in 2..3) verify { downloads.clearDownloadState(id) }
     }
 
-    private fun downloadThree(onFirst: () -> Unit, afterwards: () -> Unit = {}) {
+    /** The books that were asked for again. */
+    private fun startedAgain() = generateSequence { shadowOf(context).nextStartedService }
+        .map { "${it.getIntExtra("audiobook_id", -1)} ${it.getStringExtra("audiobook_title")}" }.toList()
+
+    @Test
+    fun `after a refused sign-in the downloads go on for the same person`() {
+        downloadThree(onFirst = { signIn(null) })
+        assertThat(asked).containsExactly("GET /api/audiobooks/1 mine")
+        for (id in 1..3) verify { downloads.clearDownloadState(id) }
+        assertThat(startedAgain()).isEmpty()
+
+        signIn("mine")
+        assertThat(startedAgain()).containsExactly("1 Book 1", "2 Book 2", "3 Book 3").inOrder()
+        signIn(null)
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+    }
+
+    /** Then the app is signed out when it is opened. */
+    @Test
+    fun `also when the sign-in could not be renewed at all`() {
+        downloadThree(onFirst = { authError.value = true })
+        assertThat(asked).containsExactly("GET /api/audiobooks/1 mine")
+        signIn(null)
+        authError.value = false
+        signIn("mine")
+        assertThat(startedAgain()).containsExactly("1 Book 1", "2 Book 2", "3 Book 3").inOrder()
+    }
+
+    @Test
+    fun `after a refused sign-in the downloads end when somebody else signs in`() {
+        downloadThree(onFirst = { signIn(null) })
+        signIn("theirs")
+        signIn(null)
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+    }
+
+    @Test
+    fun `signing out on purpose ends the downloads`() {
+        downloadThree(onFirst = { kept.forget(); signIn(null) })
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+    }
+
+    @Test
+    fun `a cancelled download is not kept`() {
+        downloadThree(onFirst = {}, afterwards = {}, cancel = true)
+        signIn(null)
+        signIn("mine")
+        assertThat(startedAgain()).isEmpty()
+    }
+
+    private fun downloadThree(onFirst: () -> Unit, afterwards: () -> Unit = {}, cancel: Boolean = false) {
         every { downloads.downloadsDirForCurrentAccount() } answers { account?.let { tmp.root } }
         val service = Robolectric.buildService(DownloadService::class.java).get()
         inject(service, "authRepository", auth)
         inject(service, "downloadManager", downloads)
         inject(service, "api", api)
         inject(service, "okHttpClient", client)
+        inject(service, "kept", kept)
         val allWait = CountDownLatch(1)
         onRequest = {
             allWait.await(20, TimeUnit.SECONDS)
@@ -225,13 +287,23 @@ class OneAccountJobsTest {
         for (id in 1..3) {
             service.onStartCommand(
                 Intent(context, DownloadService::class.java)
-                    .setAction("com.sappho.audiobooks.START_DOWNLOAD").putExtra("audiobook_id", id),
+                    .setAction("com.sappho.audiobooks.START_DOWNLOAD").putExtra("audiobook_id", id)
+                    .putExtra("audiobook_title", "Book $id"),
                 0, id
             )
         }
         waitUntil { asked.isNotEmpty() }
+        if (cancel) {
+            for (id in 1..3) {
+                service.onStartCommand(
+                    Intent(context, DownloadService::class.java)
+                        .setAction("com.sappho.audiobooks.CANCEL_DOWNLOAD").putExtra("audiobook_id", id),
+                    0, 3 + id
+                )
+            }
+        }
         allWait.countDown()
-        waitUntil { token != "mine" }
+        waitUntil { cancel || token != "mine" || authError.value }
         afterwards()
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
         while (System.nanoTime() < end) {
