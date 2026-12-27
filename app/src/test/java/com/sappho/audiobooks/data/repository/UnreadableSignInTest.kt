@@ -14,6 +14,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkConstructor
 import io.mockk.unmockkStatic
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.crypto.AEADBadTagException
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Before
@@ -177,6 +178,35 @@ class UnreadableSignInTest {
     @Test
     fun `nobody sees an ended sign-in while it is removed`() {
         assertThat(readWhileOpening { it.getTokenSync() }).containsExactly(null, null)
+    }
+
+    /** The key is gone for good. Real preferences: they stay in memory when only their file is deleted. */
+    @Test
+    fun `signing in works when the stored sign-in can never be read again`() {
+        fun stored() = context.getSharedPreferences("secure_prefs", Context.MODE_PRIVATE)
+        stored().edit().clear().putString("keyset", "lost key").putString("auth_token", "token-1").commit()
+        every {
+            EncryptedSharedPreferences.create(
+                any<Context>(),
+                any<String>(),
+                any(),
+                any<EncryptedSharedPreferences.PrefKeyEncryptionScheme>(),
+                any<EncryptedSharedPreferences.PrefValueEncryptionScheme>()
+            )
+        } answers {
+            if (stored().getString("keyset", null) == "lost key") throw AEADBadTagException()
+            stored().edit().putString("keyset", "new key").commit()
+            stored()
+        }
+        val auth = AuthRepository(context)
+        assertNobody(auth)
+
+        auth.saveTokens("token-2", "refresh-2")
+
+        for (started in listOf(auth, AuthRepository(context))) {
+            assertThat(started.currentSession()?.token).isEqualTo("token-2")
+            assertThat(started.getRefreshTokenSync()).isEqualTo("refresh-2")
+        }
     }
 
     @Test

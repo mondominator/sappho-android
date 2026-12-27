@@ -62,6 +62,11 @@ class AuthRepository @Inject constructor(
     }
 
     private fun readableSecurePrefs(): SharedPreferences? =
+        securePrefs ?: reopenSecurePrefs()
+
+    /** Tells in the lock what it found, so it cannot undo what a sign-in or sign-out says. */
+    @Synchronized
+    private fun reopenSecurePrefs(): SharedPreferences? =
         securePrefs ?: openSecurePrefs(attempts = 1)?.also { signInChanged() }
 
     /** For a new sign-in: only that may replace a stored one that cannot be read. */
@@ -324,15 +329,9 @@ class AuthRepository @Inject constructor(
     }
 
     private fun clearCorruptedData() {
-        // Clear the SharedPreferences file
-        try {
-            val prefsFile = File(context.filesDir.parent, "shared_prefs/$PREFS_NAME.xml")
-            if (prefsFile.exists()) {
-                prefsFile.delete()
-                Log.d("AuthRepository", "Deleted corrupted prefs file")
-            }
-        } catch (e: Exception) {
-            Log.e("AuthRepository", "Failed to delete corrupted prefs file", e)
+        // Not only the file: the loaded preferences would stay, with the old keys
+        if (!context.deleteSharedPreferences(PREFS_NAME)) {
+            Log.e("AuthRepository", "Failed to delete corrupted prefs")
         }
 
         // Clear the master key from Android Keystore

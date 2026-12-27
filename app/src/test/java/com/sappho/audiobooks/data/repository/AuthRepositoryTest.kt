@@ -475,19 +475,8 @@ class AuthRepositoryTest {
         }
     }
 
-    private fun storedSignIn(): File {
-        val home = java.nio.file.Files.createTempDirectory("app").toFile()
-        every { filesDir.parent } returns home.path
-        every { context.filesDir } returns File(home, "files")
-        return File(home, "shared_prefs/secure_prefs.xml").apply {
-            parentFile!!.mkdirs()
-            writeText("sign-in")
-        }
-    }
-
     @Test
     fun `a stored sign-in survives a key store that fails`() {
-        val stored = storedSignIn()
         every { securePrefs.getString("auth_token", null) } returns "token"
         every { plainPrefs.getString("server_url", null) } returns "https://books.example"
         var left = 5
@@ -495,25 +484,11 @@ class AuthRepositoryTest {
 
         val started = AuthRepository(context)
 
-        assertThat(stored.exists()).isTrue()
         assertThat(started.isAuthenticated.value).isFalse()
         // It works again: signed in as before
         repeat(5) { started.getTokenSync() }
         assertThat(started.getTokenSync()).isEqualTo("token")
         assertThat(started.isAuthenticated.value).isTrue()
-        assertThat(stored.exists()).isTrue()
-    }
-
-    @Test
-    fun `signing in starts over when the stored sign-in cannot be read`() {
-        val stored = storedSignIn()
-        keyStoreFails { stored.exists() }
-        val started = AuthRepository(context)
-        assertThat(stored.exists()).isTrue()
-
-        started.saveTokens("new", null)
-
-        assertThat(stored.exists()).isFalse()
-        verify { secureEditor.putString("auth_token", "new") }
+        verify(exactly = 0) { context.deleteSharedPreferences(any()) }
     }
 }

@@ -202,6 +202,11 @@ object NetworkModule {
             // External URL - pass through unchanged (no auth, no URL rewriting)
             chain.proceed(original)
         } else {
+            // The server would only refuse it. The stored sign-in may be back in a moment.
+            if (addAuthHeader && session == null && !worksSignedOut(original.url.encodedPath)) {
+                throw IOException("Not signed in")
+            }
+
             fun withAuth(builder: okhttp3.Request.Builder): okhttp3.Request.Builder {
                 if (addAuthHeader) {
                     if (session != null) {
@@ -235,6 +240,8 @@ object NetworkModule {
         }
     }
 
+    private fun worksSignedOut(path: String) = "/api/auth/" in path || path.endsWith("/api/health")
+
     /**
      * Signs the user out when our own server refused to renew the token
      * ([TokenAuthenticator] has cleared it then), or refused one that cannot be
@@ -253,11 +260,11 @@ object NetworkModule {
                 errorCode = parseApiErrorCode(body),
                 requestPath = chain.request().url.encodedPath
             )
-            // Unless somebody else has signed in since the request was sent.
+            // Unless it was sent without a sign-in, or somebody else has signed in since.
             val sentWith = chain.request().tag(Session::class.java)
             val now = authRepository.currentSession()
-            val isOver = now == null || (
-                sentWith != null && now.isSameSignIn(sentWith) &&
+            val isOver = sentWith != null && (
+                now == null || now.isSameSignIn(sentWith) &&
                     authRepository.getRefreshTokenSync() == null && AuthErrorPolicy.isFromServer(body)
                 )
             if (shouldLogout && isOver) authRepository.triggerAuthError()

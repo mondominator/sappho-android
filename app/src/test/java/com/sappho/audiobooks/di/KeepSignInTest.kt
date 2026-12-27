@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import com.sappho.audiobooks.data.remote.LoginRequest
 import com.sappho.audiobooks.data.remote.QuietAuth
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
@@ -202,6 +203,30 @@ class KeepSignInTest {
         fresh = answer(401, """{"error":"Current password is incorrect"}""")
         assertThat(send(kinds.getValue("request"))).isEqualTo(401)
         assertThat(token).isEqualTo("new")
+        verify(exactly = 0) { auth.triggerAuthError() }
+    }
+
+    /** The stored sign-in cannot be read for a moment, and is back when the answer arrives, or later. */
+    @Test
+    fun `a request without a sign-in says nothing about it, and is not sent`() {
+        var arrived = 0
+        fresh = { arrived++; answer(401, refusal)() }
+        for (isBack in listOf(true, false)) {
+            token = null
+            every { auth.currentSession() } answers { null } andThenAnswer { if (isBack) session() else null }
+            assertThat(send { api.getInProgress(limit = 1).code() }).isNull()
+            assertThat(send { api.getAudiobook(5).code() }).isNull()
+        }
+        assertThat(arrived).isEqualTo(0)
+        verify(exactly = 0) { auth.triggerAuthError() }
+    }
+
+    @Test
+    fun `what works signed out is sent, and its refusal ends no sign-in`() {
+        token = null
+        fresh = answer(401, "{\"error\":\"Invalid username or password\"}")
+        assertThat(send { api.login(LoginRequest("ann", "wrong")).code() }).isEqualTo(401)
+        assertThat(send { api.getHealth().code() }).isEqualTo(401)
         verify(exactly = 0) { auth.triggerAuthError() }
     }
 
