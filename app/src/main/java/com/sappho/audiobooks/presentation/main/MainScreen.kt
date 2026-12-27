@@ -308,7 +308,9 @@ fun MainScreen(
             NavHost(
                 navController = navController,
                 startDestination = Screen.Home.route,
-                modifier = Modifier.padding(paddingValues),
+                // Consumed: a screen with a bar of its own leaves no room for the
+                // status bar again.
+                modifier = Modifier.padding(paddingValues).consumeWindowInsets(paddingValues),
                 enterTransition = {
                     fadeIn(animationSpec = tween(200)) + slideInHorizontally(
                         initialOffsetX = { it / 4 },

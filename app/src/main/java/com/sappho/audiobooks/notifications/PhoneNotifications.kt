@@ -23,6 +23,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -114,6 +115,7 @@ class PhoneNotifications @Inject constructor(
         val account = session.account
         if (!isOnFor(account) || !isAllowed()) return
 
+        val seenBefore = prefs.getInt(KEY_LAST_ID, 0)
         val response = api.checkNotifications(NotificationDigest.LIMIT, QuietAuth(session))
         if (authRepository.getAccountKeySync() != account) return
         if (response.code() == HTTP_UNAUTHORIZED) {
@@ -129,6 +131,12 @@ class PhoneNotifications @Inject constructor(
                 NotificationDigest.of(items, prefs.getInt(KEY_LAST_ID, 0))
             } else {
                 null
+            }
+            // All of them older than what was known before asking: the server was
+            // restored from a backup, and counts on from there.
+            val newest = items.maxOfOrNull { it.id } ?: 0
+            if (newest < seenBefore && prefs.getInt(KEY_LAST_ID, 0) == seenBefore) {
+                prefs.edit().putInt(KEY_LAST_ID, newest).apply()
             }
             bellSeen(items, NotificationDigest.LIMIT)
             digest?.let(::show)
@@ -161,6 +169,10 @@ class PhoneNotifications @Inject constructor(
         // Reopened from the recent apps: that is not a new tap.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.action != ACTION_OPEN) return
+        // Other apps can start the main screen too, but only our own
+        // notifications know this.
+        val key = prefs.getString(KEY_TAP, null)
+        if (key == null || intent.getStringExtra(EXTRA_KEY) != key) return
         val id = intent.getIntExtra(EXTRA_ID, 0).takeIf { it > 0 }
         val target = NotificationTarget.of(
             intent.getStringExtra(EXTRA_TYPE).orEmpty(),
@@ -194,12 +206,16 @@ class PhoneNotifications @Inject constructor(
         .filter { it.id == NOTIFICATION_ID }
         .associate { it.tag to it.notification.extras.getIntArray(EXTRA_IDS)?.toList().orEmpty() }
 
+    private fun tapKey(): String = prefs.getString(KEY_TAP, null)
+        ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_TAP, it).apply() }
+
     private fun show(digest: NotificationDigest) {
         val newest = digest.ids.first()
         val intent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_OPEN
             // Closes a player that is open above the main screen.
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_KEY, tapKey())
             digest.single?.let {
                 putExtra(EXTRA_ID, it.id)
                 putExtra(EXTRA_TYPE, it.type)
@@ -247,10 +263,12 @@ class PhoneNotifications @Inject constructor(
         const val EXTRA_ID = "notification_id"
         const val EXTRA_TYPE = "notification_type"
         const val EXTRA_METADATA = "notification_metadata"
+        private const val EXTRA_KEY = "notification_key"
         private const val EXTRA_IDS = "notification_ids"
         private const val NOTIFICATION_ID = 4100
         private const val KEY_ACCOUNT = "account"
         private const val KEY_LAST_ID = "last_id"
+        private const val KEY_TAP = "tap"
         private const val HTTP_UNAUTHORIZED = 401
 
         /** The shortest Android allows; it may take longer to save battery. */

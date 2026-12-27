@@ -250,8 +250,8 @@ internal fun PhoneNotificationsSetting(
 ) {
     SettingsToggle(
         label = "Notifications on this phone",
-        subtitle = "Shows what is new in the bell. The phone asks your server about every 15 minutes, " +
-            "so they may arrive later.",
+        subtitle = "Shows what is new in the bell. The phone asks your server every 15 minutes or so. " +
+            "To save battery it may wait much longer, sometimes hours.",
         checked = enabled,
         onCheckedChange = onChange
     )

@@ -147,6 +147,31 @@ class PhoneNotificationsTest {
     }
 
     @Test
+    fun `a server restored from a backup counts from where it is`() = runTest {
+        turnedOn(bell(90), bell(89))
+        serverHas(bell(40), bell(39))
+        phone.check()
+        assertThat(texts()).isEmpty()
+
+        serverHas(bell(41), bell(40), bell(39))
+        phone.check()
+        assertThat(texts()).containsExactly("Message 41")
+    }
+
+    @Test
+    fun `an answer from before the bell was opened brings nothing back`() = runTest {
+        turnedOn(bell(1))
+        coEvery { api.checkNotifications(any(), any()) } coAnswers {
+            phone.bellSeen(listOf(bell(2), bell(1)), 50)
+            Response.success(listOf(bell(1)))
+        }
+        phone.check()
+        serverHas(bell(2), bell(1))
+        phone.check()
+        assertThat(texts()).isEmpty()
+    }
+
+    @Test
     fun `turning off stops and forgets`() = runTest {
         turnedOn()
         serverHas(bell(1))
@@ -281,6 +306,22 @@ class PhoneNotificationsTest {
 
         phone.opened(Intent(Intent.ACTION_MAIN))
         phone.opened(tapIntent().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+
+        assertThat(phone.tap.value).isNull()
+    }
+
+    @Test
+    fun `another app cannot pretend to be a tap`() = runTest {
+        turnedOn()
+        serverHas(bell(1, type = "new_audiobook", metadata = """{"audiobook_id":7}"""))
+        phone.check()
+
+        phone.opened(
+            Intent(PhoneNotifications.ACTION_OPEN)
+                .putExtra(PhoneNotifications.EXTRA_ID, 1)
+                .putExtra(PhoneNotifications.EXTRA_TYPE, "new_audiobook")
+                .putExtra(PhoneNotifications.EXTRA_METADATA, """{"audiobook_id":7}""")
+        )
 
         assertThat(phone.tap.value).isNull()
     }
