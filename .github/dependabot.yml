@@ -23,6 +23,8 @@ updates:
       # Media3 and Cast changes need a device pass (Android Auto, casting)
       - dependency-name: "androidx.media3:*"
         update-types: ["version-update:semver-major"]
+      # Must be the ones Robolectric maps to the tests' sdks; "newer" is another Android
+      - dependency-name: "org.robolectric:android-all-instrumented"
 
   - package-ecosystem: "github-actions"
     directory: "/"

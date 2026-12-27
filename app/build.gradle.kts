@@ -212,6 +212,28 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
+// Robolectric fetches its Android jars itself while the tests run, uncached and without a second
+// try, and that kept failing on GitHub. Gradle fetches them instead, and Robolectric runs offline from
+// that copy. The versions belong to the robolectric library (4.17) and the tests' sdks: 33 in
+// robolectric.properties, 34 in one @Config. A missing one fails the tests by name.
+val robolectric33: Configuration by configurations.creating
+val robolectric34: Configuration by configurations.creating
+dependencies {
+    robolectric33("org.robolectric:android-all-instrumented:13-robolectric-9030017-i7")
+    robolectric34("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+}
+val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
+val robolectricJars = tasks.register<Sync>("robolectricJars") {
+    from(robolectric33, robolectric34)
+    into(robolectricJarsDir)
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(robolectricJars)
+    inputs.dir(robolectricJarsDir).withPropertyName("robolectricJars").withPathSensitivity(PathSensitivity.NAME_ONLY)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
+}
+
 // Jacoco configuration for code coverage
 jacoco {
     toolVersion = "0.8.12"
