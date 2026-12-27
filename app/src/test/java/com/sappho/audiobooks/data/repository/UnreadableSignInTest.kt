@@ -2,6 +2,7 @@ package com.sappho.audiobooks.data.repository
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.test.core.app.ApplicationProvider
@@ -12,6 +13,8 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkConstructor
 import io.mockk.unmockkStatic
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -28,6 +31,7 @@ class UnreadableSignInTest {
     private val secure = context.getSharedPreferences("secure_for_test", Context.MODE_PRIVATE)
     private val plain = context.getSharedPreferences("sappho_prefs", Context.MODE_PRIVATE)
     private var readable = false
+    private var beforeChange = {}
 
     @Before
     fun setup() {
@@ -44,7 +48,12 @@ class UnreadableSignInTest {
             )
         } answers {
             if (!readable) throw java.security.KeyStoreException("busy")
-            secure
+            object : SharedPreferences by secure {
+                override fun edit(): SharedPreferences.Editor {
+                    beforeChange()
+                    return secure.edit()
+                }
+            }
         }
         // As every version so far stored it
         plain.edit().clear().putString("server_url", FIRST).commit()
@@ -136,6 +145,38 @@ class UnreadableSignInTest {
         auth.saveTokens("token-2", null)
         assertThat(auth.getTokenSync()).isEqualTo("token-2")
         assertThat(auth.getRefreshTokenSync()).isNull()
+    }
+
+    /** Another thread reads while the store has been opened, but nothing in it was changed yet. */
+    private fun readWhileOpening(open: (AuthRepository) -> Unit): List<String?> {
+        val auth = AuthRepository(context)
+        auth.clearToken()
+        readable = true
+        val seen = CopyOnWriteArrayList<String?>()
+        val reader = thread(start = false) {
+            seen += auth.getTokenSync()
+            seen += auth.getRefreshTokenSync()
+        }
+        beforeChange = {
+            beforeChange = {}
+            reader.start()
+            reader.join(1_000)
+        }
+        open(auth)
+        reader.join()
+        return seen
+    }
+
+    @Test
+    fun `nobody sees an ended sign-in while the next one is saved`() {
+        val seen = readWhileOpening { it.saveTokens("token-2", "refresh-2") }
+        assertThat(seen).containsNoneOf("token-1", "refresh-1")
+        assertThat(seen).hasSize(2)
+    }
+
+    @Test
+    fun `nobody sees an ended sign-in while it is removed`() {
+        assertThat(readWhileOpening { it.getTokenSync() }).containsExactly(null, null)
     }
 
     @Test

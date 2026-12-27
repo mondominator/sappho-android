@@ -24,7 +24,11 @@ class AuthRepository @Inject constructor(
     // Encrypted prefs for sensitive data (auth token only). Null while the
     // phone's key store does not work: then nobody is signed in for the moment,
     // what is stored stays, and the next read tries again.
-    @Volatile private var securePrefs: SharedPreferences? = openEncryptedPrefs(OPEN_ATTEMPTS)?.also(::prepare)
+    @Volatile private var securePrefs: SharedPreferences? = null
+
+    init {
+        openSecurePrefs(OPEN_ATTEMPTS)
+    }
 
     private val _isAuthenticated = MutableStateFlow(
         securePrefs?.getString(KEY_TOKEN, null) != null && getServerUrlSync() != null
@@ -44,21 +48,24 @@ class AuthRepository @Inject constructor(
         _authError.value = false
     }
 
-    private fun readableSecurePrefs(): SharedPreferences? {
+    /**
+     * The only place that sets [securePrefs]. Readers take it without waiting
+     * for the lock, so it is ready before they can see it.
+     */
+    @Synchronized
+    private fun openSecurePrefs(attempts: Int, startOver: Boolean = false): SharedPreferences? {
         securePrefs?.let { return it }
-        synchronized(this) {
-            if (securePrefs == null) {
-                securePrefs = openEncryptedPrefs(attempts = 1)?.also(::prepare) ?: return null
-            }
-        }
-        signInChanged()
-        return securePrefs
+        val opened = openEncryptedPrefs(attempts) ?: if (startOver) recreateEncryptedPrefs() else return null
+        prepare(opened)
+        securePrefs = opened
+        return opened
     }
 
+    private fun readableSecurePrefs(): SharedPreferences? =
+        securePrefs ?: openSecurePrefs(attempts = 1)?.also { signInChanged() }
+
     /** For a new sign-in: only that may replace a stored one that cannot be read. */
-    @Synchronized
-    private fun writableSecurePrefs(): SharedPreferences =
-        securePrefs ?: (openEncryptedPrefs(OPEN_ATTEMPTS) ?: recreateEncryptedPrefs()).also { securePrefs = it }
+    private fun writableSecurePrefs(): SharedPreferences = checkNotNull(openSecurePrefs(OPEN_ATTEMPTS, startOver = true))
 
     /** Before anything in it is used. */
     private fun prepare(securePrefs: SharedPreferences) {
