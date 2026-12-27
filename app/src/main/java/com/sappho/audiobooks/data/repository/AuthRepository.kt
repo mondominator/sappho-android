@@ -24,7 +24,7 @@ class AuthRepository @Inject constructor(
     // Encrypted prefs for sensitive data (auth token only). Null while the
     // phone's key store does not work: then nobody is signed in for the moment,
     // what is stored stays, and the next read tries again.
-    @Volatile private var securePrefs: SharedPreferences? = openEncryptedPrefs(OPEN_ATTEMPTS)?.also(::migrateToPlainPrefs)
+    @Volatile private var securePrefs: SharedPreferences? = openEncryptedPrefs(OPEN_ATTEMPTS)?.also(::prepare)
 
     private val _isAuthenticated = MutableStateFlow(
         securePrefs?.getString(KEY_TOKEN, null) != null && getServerUrlSync() != null
@@ -48,11 +48,10 @@ class AuthRepository @Inject constructor(
         securePrefs?.let { return it }
         synchronized(this) {
             if (securePrefs == null) {
-                securePrefs = openEncryptedPrefs(attempts = 1)?.also(::migrateToPlainPrefs) ?: return null
+                securePrefs = openEncryptedPrefs(attempts = 1)?.also(::prepare) ?: return null
             }
         }
-        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
-        notifyIfAccountChanged()
+        signInChanged()
         return securePrefs
     }
 
@@ -61,11 +60,16 @@ class AuthRepository @Inject constructor(
     private fun writableSecurePrefs(): SharedPreferences =
         securePrefs ?: (openEncryptedPrefs(OPEN_ATTEMPTS) ?: recreateEncryptedPrefs()).also { securePrefs = it }
 
-    fun saveToken(token: String) {
-        writableSecurePrefs().edit().putString(KEY_TOKEN, token).apply()
-        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
-        notifyIfAccountChanged()
+    /** Before anything in it is used. */
+    private fun prepare(securePrefs: SharedPreferences) {
+        // Ended while it could not be read
+        if (plainPrefs.getBoolean(KEY_SIGN_IN_ENDED, false) && securePrefs.edit().removeSignIn().commit()) {
+            plainPrefs.edit().remove(KEY_SIGN_IN_ENDED).apply()
+        }
+        migrateToPlainPrefs(securePrefs)
     }
+
+    private fun SharedPreferences.Editor.removeSignIn() = remove(KEY_TOKEN).remove(KEY_REFRESH_TOKEN)
 
     // Listeners told when the signed-in account (server + user) changes:
     // login, logout, or a different user signing in. Token refreshes for the
@@ -94,43 +98,47 @@ class AuthRepository @Inject constructor(
         return readableSecurePrefs()?.getString(KEY_TOKEN, null)
     }
 
-    fun saveRefreshToken(token: String) {
-        writableSecurePrefs().edit().putString(KEY_REFRESH_TOKEN, token).apply()
-    }
-
     fun getRefreshTokenSync(): String? {
         return readableSecurePrefs()?.getString(KEY_REFRESH_TOKEN, null)
     }
 
-    fun clearRefreshToken() {
-        readableSecurePrefs()?.edit()?.remove(KEY_REFRESH_TOKEN)?.apply()
-    }
-
-    /**
-     * Persist a freshly issued access token (and, when present, its rotated
-     * refresh token). Reuses [saveToken] so isAuthenticated stays in sync.
-     */
+    /** A new sign-in: nothing of the one before stays, also when there is no refresh token. */
     @Synchronized
     fun saveTokens(accessToken: String, refreshToken: String?) {
-        saveToken(accessToken)
-        if (refreshToken != null) {
-            saveRefreshToken(refreshToken)
-        }
+        val editor = writableSecurePrefs().edit().putString(KEY_TOKEN, accessToken)
+        if (refreshToken != null) editor.putString(KEY_REFRESH_TOKEN, refreshToken) else editor.remove(KEY_REFRESH_TOKEN)
+        editor.apply()
+        plainPrefs.edit().remove(KEY_SIGN_IN_ENDED).apply()
+        signInChanged()
+    }
+
+    private fun signInChanged() {
+        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
+        notifyIfAccountChanged()
     }
 
     @Synchronized
     fun clearToken() {
-        readableSecurePrefs()?.edit()
-            ?.remove(KEY_TOKEN)
-            ?.remove(KEY_REFRESH_TOKEN)
-            ?.apply()
+        val stored = readableSecurePrefs()
+        if (stored != null) {
+            stored.edit().removeSignIn().apply()
+        } else {
+            plainPrefs.edit().putBoolean(KEY_SIGN_IN_ENDED, true).apply()
+        }
         _isAuthenticated.value = false
         notifyIfAccountChanged()
     }
 
+    /** A sign-in belongs to its server: another address ends it, also one that cannot be read now. */
+    @Synchronized
     fun saveServerUrl(url: String) {
-        plainPrefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/')).apply()
-        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
+        val editor = plainPrefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/'))
+        val stored = readableSecurePrefs()
+        if (AccountKey.normaliseServer(url) != AccountKey.normaliseServer(getServerUrlSync())) {
+            if (stored != null) stored.edit().removeSignIn().apply() else editor.putBoolean(KEY_SIGN_IN_ENDED, true)
+        }
+        editor.apply()
+        signInChanged()
     }
 
     fun getServerUrlSync(): String? {
@@ -159,14 +167,15 @@ class AuthRepository @Inject constructor(
     }
 
     /**
-     * [saveTokens] after a refresh with [usedRefreshToken]. False, and nothing
+     * New tokens after a refresh with [usedRefreshToken], which stays when the
+     * server sent no other one. False, and nothing
      * is saved, when that one is not in use any more: signed out meanwhile, or
      * signed in as somebody else.
      */
     @Synchronized
     fun rotateTokens(usedRefreshToken: String, accessToken: String, refreshToken: String?): Boolean {
         if (getRefreshTokenSync() != usedRefreshToken) return false
-        saveTokens(accessToken, refreshToken)
+        saveTokens(accessToken, refreshToken ?: usedRefreshToken)
         return true
     }
 
@@ -346,6 +355,7 @@ class AuthRepository @Inject constructor(
         private const val OPEN_ATTEMPTS = 3
         private const val KEY_TOKEN = "auth_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
+        private const val KEY_SIGN_IN_ENDED = "sign_in_ended"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_USERNAME = "cached_username"
         private const val KEY_DISPLAY_NAME = "cached_display_name"

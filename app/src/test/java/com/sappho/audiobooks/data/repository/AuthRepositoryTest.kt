@@ -44,6 +44,7 @@ class AuthRepositoryTest {
         every { plainPrefs.edit() } returns plainEditor
         every { plainEditor.putString(any(), any()) } returns plainEditor
         every { plainEditor.putFloat(any(), any()) } returns plainEditor
+        every { plainEditor.putBoolean(any(), any()) } returns plainEditor
         every { plainEditor.remove(any()) } returns plainEditor
         every { plainEditor.apply() } returns Unit
         // Migration check: no server URL in plain prefs yet
@@ -65,19 +66,6 @@ class AuthRepositoryTest {
         } returns securePrefs
 
         repository = AuthRepository(context)
-    }
-    
-    @Test
-    fun `saveToken stores token in encrypted preferences`() {
-        // Given
-        val token = "test-token-123"
-        
-        // When
-        repository.saveToken(token)
-        
-        // Then
-        verify { editor.putString("auth_token", token) }
-        verify { editor.apply() }
     }
     
     @Test
@@ -154,19 +142,6 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `saveRefreshToken stores refresh token in encrypted preferences`() {
-        // Given
-        val refreshToken = "refresh-token-abc"
-
-        // When
-        repository.saveRefreshToken(refreshToken)
-
-        // Then
-        verify { editor.putString("refresh_token", refreshToken) }
-        verify { editor.apply() }
-    }
-
-    @Test
     fun `getRefreshTokenSync returns stored refresh token`() {
         // Given
         val refreshToken = "refresh-token-abc"
@@ -192,16 +167,6 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `clearRefreshToken removes refresh token`() {
-        // When
-        repository.clearRefreshToken()
-
-        // Then
-        verify { editor.remove("refresh_token") }
-        verify { editor.apply() }
-    }
-
-    @Test
     fun `saveTokens stores both access and refresh tokens`() {
         // When
         repository.saveTokens("access-123", "refresh-456")
@@ -212,13 +177,14 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `saveTokens stores only access token when refresh token is null`() {
+    fun `saveTokens removes the refresh token before when there is none`() {
         // When
         repository.saveTokens("access-123", null)
 
         // Then
         verify { editor.putString("auth_token", "access-123") }
         verify(exactly = 0) { editor.putString("refresh_token", any()) }
+        verify { editor.remove("refresh_token") }
     }
 
     @Test
@@ -545,7 +511,7 @@ class AuthRepositoryTest {
         val started = AuthRepository(context)
         assertThat(stored.exists()).isTrue()
 
-        started.saveToken("new")
+        started.saveTokens("new", null)
 
         assertThat(stored.exists()).isFalse()
         verify { secureEditor.putString("auth_token", "new") }

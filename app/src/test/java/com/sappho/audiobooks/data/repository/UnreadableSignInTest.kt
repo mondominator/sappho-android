@@ -1,0 +1,154 @@
+package com.sappho.audiobooks.data.repository
+
+import android.app.Application
+import android.content.Context
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkStatic
+import io.mockk.unmockkConstructor
+import io.mockk.unmockkStatic
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** What happens to the stored sign-in while the phone's key store does not answer. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class UnreadableSignInTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val secure = context.getSharedPreferences("secure_for_test", Context.MODE_PRIVATE)
+    private val plain = context.getSharedPreferences("sappho_prefs", Context.MODE_PRIVATE)
+    private var readable = false
+
+    @Before
+    fun setup() {
+        mockkConstructor(MasterKey.Builder::class)
+        every { anyConstructed<MasterKey.Builder>().setKeyScheme(any()).build() } returns mockk()
+        mockkStatic(EncryptedSharedPreferences::class)
+        every {
+            EncryptedSharedPreferences.create(
+                any<Context>(),
+                any<String>(),
+                any(),
+                any<EncryptedSharedPreferences.PrefKeyEncryptionScheme>(),
+                any<EncryptedSharedPreferences.PrefValueEncryptionScheme>()
+            )
+        } answers {
+            if (!readable) throw java.security.KeyStoreException("busy")
+            secure
+        }
+        // As every version so far stored it
+        plain.edit().clear().putString("server_url", FIRST).commit()
+        secure.edit().clear().putString("auth_token", "token-1").putString("refresh_token", "refresh-1").commit()
+    }
+
+    @After
+    fun tearDown() {
+        unmockkStatic(EncryptedSharedPreferences::class)
+        unmockkConstructor(MasterKey.Builder::class)
+    }
+
+    private fun assertNobody(auth: AuthRepository) {
+        assertThat(auth.currentSession()).isNull()
+        assertThat(auth.getRefreshTokenSync()).isNull()
+        assertThat(auth.isAuthenticated.value).isFalse()
+    }
+
+    @Test
+    fun `an update keeps the sign-in`() {
+        readable = true
+        val auth = AuthRepository(context)
+        assertThat(auth.currentSession()?.token).isEqualTo("token-1")
+        assertThat(auth.isAuthenticated.value).isTrue()
+    }
+
+    @Test
+    fun `the same address keeps the sign-in`() {
+        val auth = AuthRepository(context)
+        auth.saveServerUrl("$FIRST/")
+        readable = true
+        assertThat(auth.currentSession()?.token).isEqualTo("token-1")
+        assertThat(auth.getRefreshTokenSync()).isEqualTo("refresh-1")
+    }
+
+    @Test
+    fun `a sign-in stays with its server`() {
+        val auth = AuthRepository(context)
+        auth.saveServerUrl(SECOND)
+        readable = true
+        assertNobody(auth)
+        assertNobody(AuthRepository(context))
+    }
+
+    @Test
+    fun `a sign-in stays with its server after a restart of the app`() {
+        AuthRepository(context).saveServerUrl(SECOND)
+        readable = true
+        assertNobody(AuthRepository(context))
+    }
+
+    /** It can be read again while the person is still typing the other address. */
+    @Test
+    fun `a sign-in that is back stays with its server too`() {
+        val auth = AuthRepository(context)
+        readable = true
+        auth.getTokenSync()
+        auth.saveServerUrl(SECOND)
+        assertNobody(auth)
+    }
+
+    @Test
+    fun `signing out counts`() {
+        val auth = AuthRepository(context)
+        auth.clearToken()
+        assertNobody(auth)
+        readable = true
+        assertNobody(auth)
+        assertNobody(AuthRepository(context))
+    }
+
+    @Test
+    fun `a new sign-in after signing out stays`() {
+        val auth = AuthRepository(context)
+        auth.clearToken()
+        readable = true
+        auth.saveTokens("token-2", "refresh-2")
+        repeat(2) {
+            val started = AuthRepository(context)
+            assertThat(started.currentSession()?.token).isEqualTo("token-2")
+            assertThat(started.getRefreshTokenSync()).isEqualTo("refresh-2")
+        }
+    }
+
+    @Test
+    fun `a new sign-in replaces all of the one before`() {
+        val auth = AuthRepository(context)
+        readable = true
+        auth.saveTokens("token-2", null)
+        assertThat(auth.getTokenSync()).isEqualTo("token-2")
+        assertThat(auth.getRefreshTokenSync()).isNull()
+    }
+
+    @Test
+    fun `renewing the token keeps the refresh token when there is no new one`() {
+        readable = true
+        val auth = AuthRepository(context)
+        assertThat(auth.rotateTokens("refresh-1", "token-2", null)).isTrue()
+        assertThat(auth.getTokenSync()).isEqualTo("token-2")
+        assertThat(auth.getRefreshTokenSync()).isEqualTo("refresh-1")
+    }
+
+    private companion object {
+        const val FIRST = "https://books.example"
+        const val SECOND = "https://other.example"
+    }
+}
