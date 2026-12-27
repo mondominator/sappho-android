@@ -120,8 +120,8 @@ dependencies {
     implementation("androidx.hilt:hilt-navigation-compose:1.4.0")
 
     // Hilt (Dependency Injection)
-    implementation("com.google.dagger:hilt-android:2.60.1")
-    ksp("com.google.dagger:hilt-android-compiler:2.60.1")
+    implementation("com.google.dagger:hilt-android:2.61")
+    ksp("com.google.dagger:hilt-android-compiler:2.61")
     // Hilt 2.60.1 ships a metadata reader that stops at Kotlin 2.4; drop these
     // three lines once Hilt reads 2.5 on its own.
     ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
@@ -195,8 +195,8 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-manifest")
     
     // Hilt testing
-    testImplementation("com.google.dagger:hilt-android-testing:2.60.1")
-    kspTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    testImplementation("com.google.dagger:hilt-android-testing:2.61")
+    kspTest("com.google.dagger:hilt-android-compiler:2.61")
     kspTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     
     // Android Instrumentation Tests
@@ -206,8 +206,8 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:rules:1.7.0")
-    androidTestImplementation("com.google.dagger:hilt-android-testing:2.60.1")
-    kspAndroidTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    androidTestImplementation("com.google.dagger:hilt-android-testing:2.61")
+    kspAndroidTest("com.google.dagger:hilt-android-compiler:2.61")
     kspAndroidTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
