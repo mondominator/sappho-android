@@ -67,3 +67,12 @@ object AccountKey {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 }
+
+/** One sign-in as it was at one moment. [account] is an [AccountKey], null when the token names nobody. */
+data class Session(val serverUrl: String, val token: String, val account: String?) {
+
+    /** The same person on the same server; the token may have been renewed. */
+    fun isSameSignIn(other: Session): Boolean =
+        serverUrl == other.serverUrl &&
+            (if (account == null) token == other.token else account == other.account)
+}

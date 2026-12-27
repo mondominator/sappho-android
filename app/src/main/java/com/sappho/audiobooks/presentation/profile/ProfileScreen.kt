@@ -672,7 +672,7 @@ fun ProfileScreen(
                         modifier = Modifier.size(IconSize.Small)
                     )
                     Spacer(modifier = Modifier.width(Spacing.XS))
-                    Text("Playback Settings")
+                    Text("Playback and Notifications")
                 }
 
                 Spacer(modifier = Modifier.height(Spacing.XL))

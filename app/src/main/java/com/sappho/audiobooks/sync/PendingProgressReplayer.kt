@@ -1,9 +1,12 @@
 package com.sappho.audiobooks.sync
 
 import android.util.Log
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
+import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.PendingProgress
 import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,14 +24,21 @@ import javax.inject.Singleton
 @Singleton
 class PendingProgressReplayer @Inject constructor(
     private val api: SapphoApi,
-    private val downloadManager: DownloadManager
+    private val downloadManager: DownloadManager,
+    private val authRepository: AuthRepository
 ) {
     data class Result(val synced: Int, val dropped: Int, val retryable: Int) {
         val needsRetry: Boolean get() = retryable > 0
     }
 
+    /** Ends when somebody else signs in: the rest stays for the person it belongs to. */
     suspend fun replayAll(): Result {
-        val pending = downloadManager.getPendingProgressList()
+        val session = authRepository.currentSession() ?: return Result(0, 0, 0)
+        val pending = downloadManager.getPendingProgressList().filter { it.accountKey == session.account }
+        return OneAccount.run(session) { replay(pending) }
+    }
+
+    private suspend fun replay(pending: List<PendingProgress>): Result {
         var synced = 0
         var dropped = 0
         var retryable = 0

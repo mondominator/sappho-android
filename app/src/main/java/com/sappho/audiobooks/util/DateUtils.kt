@@ -6,7 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
- * Formats an ISO 8601 date string into a human-readable relative time string.
+ * Formats a date string of the server (ISO 8601 or SQLite) into a human-readable relative time string.
  * Examples: "just now", "5 minutes ago", "2 hours ago", "3 days ago", "2 months ago", "1 year ago"
  */
 fun formatRelativeTime(isoDateString: String?): String {
@@ -14,7 +14,9 @@ fun formatRelativeTime(isoDateString: String?): String {
 
     return try {
         val instant = try {
-            Instant.parse(isoDateString)
+            // SQLite writes UTC without saying so: "2026-11-14 10:00:00"
+            val hasZone = 'T' in isoDateString
+            Instant.parse(if (hasZone) isoDateString else isoDateString.replace(' ', 'T') + "Z")
         } catch (e: Exception) {
             ZonedDateTime.parse(isoDateString, DateTimeFormatter.ISO_DATE_TIME).toInstant()
         }

@@ -44,6 +44,7 @@ class AuthRepositoryTest {
         every { plainPrefs.edit() } returns plainEditor
         every { plainEditor.putString(any(), any()) } returns plainEditor
         every { plainEditor.putFloat(any(), any()) } returns plainEditor
+        every { plainEditor.putBoolean(any(), any()) } returns plainEditor
         every { plainEditor.remove(any()) } returns plainEditor
         every { plainEditor.apply() } returns Unit
         // Migration check: no server URL in plain prefs yet
@@ -65,19 +66,6 @@ class AuthRepositoryTest {
         } returns securePrefs
 
         repository = AuthRepository(context)
-    }
-    
-    @Test
-    fun `saveToken stores token in encrypted preferences`() {
-        // Given
-        val token = "test-token-123"
-        
-        // When
-        repository.saveToken(token)
-        
-        // Then
-        verify { editor.putString("auth_token", token) }
-        verify { editor.apply() }
     }
     
     @Test
@@ -154,19 +142,6 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `saveRefreshToken stores refresh token in encrypted preferences`() {
-        // Given
-        val refreshToken = "refresh-token-abc"
-
-        // When
-        repository.saveRefreshToken(refreshToken)
-
-        // Then
-        verify { editor.putString("refresh_token", refreshToken) }
-        verify { editor.apply() }
-    }
-
-    @Test
     fun `getRefreshTokenSync returns stored refresh token`() {
         // Given
         val refreshToken = "refresh-token-abc"
@@ -192,16 +167,6 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `clearRefreshToken removes refresh token`() {
-        // When
-        repository.clearRefreshToken()
-
-        // Then
-        verify { editor.remove("refresh_token") }
-        verify { editor.apply() }
-    }
-
-    @Test
     fun `saveTokens stores both access and refresh tokens`() {
         // When
         repository.saveTokens("access-123", "refresh-456")
@@ -212,13 +177,14 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `saveTokens stores only access token when refresh token is null`() {
+    fun `saveTokens removes the refresh token before when there is none`() {
         // When
         repository.saveTokens("access-123", null)
 
         // Then
         verify { editor.putString("auth_token", "access-123") }
         verify(exactly = 0) { editor.putString("refresh_token", any()) }
+        verify { editor.remove("refresh_token") }
     }
 
     @Test
@@ -490,5 +456,39 @@ class AuthRepositoryTest {
         // Then
         assertThat(result.name).isEqualTo("cached_avatar.jpg")
         assertThat(result.parent).isEqualTo("/test/files")
+    }
+
+    // The phone's key store is out of order for a moment
+
+    private fun keyStoreFails(fails: () -> Boolean) {
+        every {
+            EncryptedSharedPreferences.create(
+                any<Context>(),
+                any<String>(),
+                any(),
+                any<EncryptedSharedPreferences.PrefKeyEncryptionScheme>(),
+                any<EncryptedSharedPreferences.PrefValueEncryptionScheme>()
+            )
+        } answers {
+            if (fails()) throw java.security.KeyStoreException("busy")
+            securePrefs
+        }
+    }
+
+    @Test
+    fun `a stored sign-in survives a key store that fails`() {
+        every { securePrefs.getString("auth_token", null) } returns "token"
+        every { plainPrefs.getString("server_url", null) } returns "https://books.example"
+        var left = 5
+        keyStoreFails { left-- > 0 }
+
+        val started = AuthRepository(context)
+
+        assertThat(started.isAuthenticated.value).isFalse()
+        // It works again: signed in as before
+        repeat(5) { started.getTokenSync() }
+        assertThat(started.getTokenSync()).isEqualTo("token")
+        assertThat(started.isAuthenticated.value).isTrue()
+        verify(exactly = 0) { context.deleteSharedPreferences(any()) }
     }
 }

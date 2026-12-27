@@ -14,8 +14,8 @@ android {
         applicationId = "com.sappho.audiobooks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 116
-        versionName = "0.9.98"
+        versionCode = 117
+        versionName = "0.9.99"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -180,6 +180,7 @@ dependencies {
     testImplementation("com.google.truth:truth:1.4.5")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.5.0")
     testImplementation("androidx.work:work-testing:2.12.0")
+    testImplementation("androidx.navigation:navigation-testing:2.10.2")
     
     // Compose Testing for unit tests
     testImplementation(composeBom)

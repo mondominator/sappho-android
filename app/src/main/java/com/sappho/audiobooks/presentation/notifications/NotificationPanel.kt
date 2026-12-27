@@ -8,28 +8,36 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sappho.audiobooks.data.remote.NotificationItem
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.util.formatRelativeTime
-import org.json.JSONObject
+
+/** What an empty list in the bell means. */
+enum class BellState { LOADING, LOADED, FAILED }
 
 @Composable
 fun NotificationPanel(
     notifications: List<NotificationItem>,
+    state: BellState,
     onDismiss: () -> Unit,
     onMarkAllRead: () -> Unit,
     onNotificationClick: (NotificationItem) -> Unit
@@ -38,10 +46,8 @@ fun NotificationPanel(
         modifier = Modifier
             .width(320.dp)
             .heightIn(max = 480.dp)
-            .background(
-                color = SapphoSurface,
-                shape = RoundedCornerShape(8.dp)
-            )
+            .clip(RoundedCornerShape(8.dp))
+            .background(SapphoSurface)
             .border(
                 width = 1.dp,
                 color = SapphoSurfaceBorder,
@@ -81,7 +87,21 @@ fun NotificationPanel(
                     .background(SapphoSurfaceBorder)
             )
 
-            if (notifications.isEmpty()) {
+            if (notifications.isEmpty() && state == BellState.LOADING) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = SapphoInfo,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .semantics { contentDescription = "Loading notifications" }
+                    )
+                }
+            } else if (notifications.isEmpty()) {
                 // Empty state
                 Box(
                     modifier = Modifier
@@ -100,7 +120,7 @@ fun NotificationPanel(
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = "No notifications yet",
+                            text = if (state == BellState.FAILED) "Could not load notifications" else "No notifications yet",
                             color = SapphoTextMuted,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -156,6 +176,7 @@ private fun NotificationRow(
     ) {
         // Type icon
         val icon = when {
+            notification.type == NotificationTarget.WISHLIST_ADDED -> Icons.Outlined.Checklist
             notification.type.contains("collection", ignoreCase = true) ->
                 Icons.Outlined.Folder
             else -> Icons.AutoMirrored.Outlined.LibraryBooks
@@ -186,21 +207,5 @@ private fun NotificationRow(
                 style = MaterialTheme.typography.labelSmall
             )
         }
-    }
-}
-
-/**
- * Parse the metadata JSON string from a notification to extract navigation targets.
- * Returns a Pair of (audiobookId, collectionId) where -1 means not present.
- */
-fun parseNotificationMetadata(metadata: String?): Pair<Int, Int> {
-    if (metadata.isNullOrBlank()) return Pair(-1, -1)
-    return try {
-        val json = JSONObject(metadata)
-        val audiobookId = json.optInt("audiobook_id", -1)
-        val collectionId = json.optInt("collection_id", -1)
-        Pair(audiobookId, collectionId)
-    } catch (_: Exception) {
-        Pair(-1, -1)
     }
 }

@@ -3,6 +3,7 @@ package com.sappho.audiobooks.data.remote
 import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.di.NetworkModule
 import com.sappho.audiobooks.domain.model.AuthResponse
 import com.sappho.audiobooks.domain.model.Progress
@@ -32,6 +33,7 @@ class SapphoApiTest {
         // Mock auth repository
         every { authRepository.getServerUrlSync() } returns mockWebServer.url("/").toString()
         every { authRepository.getTokenSync() } returns "test-token"
+        every { authRepository.currentSession() } returns Session(mockWebServer.url("/").toString(), "test-token", null)
         
         // Create API with mock server. The refresh API is unused by these tests
         // (no 401s are enqueued), so a relaxed mock is sufficient.

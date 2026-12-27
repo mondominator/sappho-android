@@ -69,6 +69,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.NavController
 import com.sappho.audiobooks.R
 import com.sappho.audiobooks.BuildConfig
 import com.sappho.audiobooks.presentation.home.HomeScreen
@@ -85,8 +86,9 @@ import com.sappho.audiobooks.presentation.player.MinimizedPlayerBar
 import com.sappho.audiobooks.service.AudioPlaybackService
 import com.sappho.audiobooks.service.PlayerState
 import com.sappho.audiobooks.cast.CastHelper
+import com.sappho.audiobooks.presentation.notifications.BellState
 import com.sappho.audiobooks.presentation.notifications.NotificationPanel
-import com.sappho.audiobooks.presentation.notifications.parseNotificationMetadata
+import com.sappho.audiobooks.presentation.notifications.NotificationTarget
 import java.io.File
 import javax.inject.Inject
 
@@ -124,6 +126,24 @@ sealed class Screen(val route: String, val title: String) {
     }
 }
 
+/**
+ * Go where a notification leads. The wishlist opens above the collections, so
+ * that is where one ends up when it is gone or private by then. An open
+ * wishlist is replaced, as it does not have the new line yet.
+ */
+internal fun NavController.open(target: NotificationTarget) {
+    when (target) {
+        NotificationTarget.Wishlist -> {
+            navigate(Screen.Collections.route) {
+                popUpTo(Screen.Collections.route) { inclusive = true }
+            }
+            navigate(Screen.Wishlist.route)
+        }
+        is NotificationTarget.Book -> navigate(Screen.AudiobookDetail.createRoute(target.id))
+        is NotificationTarget.Collection -> navigate(Screen.CollectionDetail.createRoute(target.id))
+    }
+}
+
 @Composable
 fun MainScreen(
     onLogout: () -> Unit,
@@ -158,8 +178,10 @@ fun MainScreen(
 
     // Notification state
     var showNotificationPanel by remember { mutableStateOf(false) }
+    val notificationTap by viewModel.phoneNotifications.tap.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val bellState by viewModel.bellState.collectAsStateWithLifecycle()
 
     // Check if we should show navigation rail (tablets/landscape)
     val useNavigationRail = shouldShowNavigationRail()
@@ -225,17 +247,14 @@ fun MainScreen(
                         }
                     },
                     notifications = notifications,
+                    bellState = bellState,
                     onDismissNotificationPanel = { showNotificationPanel = false },
                     onMarkAllNotificationsRead = { viewModel.markAllNotificationsRead() },
                     onNotificationClick = { notification ->
                         viewModel.markNotificationRead(notification.id)
                         showNotificationPanel = false
-                        val (audiobookId, collectionId) = parseNotificationMetadata(notification.metadata)
-                        if (audiobookId > 0) {
-                            navController.navigate(Screen.AudiobookDetail.createRoute(audiobookId))
-                        } else if (collectionId > 0) {
-                            navController.navigate(Screen.CollectionDetail.createRoute(collectionId))
-                        }
+                        NotificationTarget.of(notification.type, notification.metadata)
+                            ?.let(navController::open)
                     }
                 )
             },
@@ -272,10 +291,26 @@ fun MainScreen(
         containerColor = SapphoBackground
     ) { paddingValues ->
         Box {
+            // A tap on a notification of the phone. In here because there is
+            // nowhere to go to before the NavHost below has its graph.
+            LaunchedEffect(notificationTap) {
+                val tap = notificationTap ?: return@LaunchedEffect
+                viewModel.phoneNotifications.tapHandled()
+                tap.itemId?.let(viewModel::markNotificationRead)
+                if (tap.target != null) {
+                    showNotificationPanel = false
+                    navController.open(tap.target)
+                } else {
+                    showNotificationPanel = true
+                    viewModel.loadNotifications()
+                }
+            }
             NavHost(
                 navController = navController,
                 startDestination = Screen.Home.route,
-                modifier = Modifier.padding(paddingValues),
+                // Consumed: a screen with a bar of its own leaves no room for the
+                // status bar again.
+                modifier = Modifier.padding(paddingValues).consumeWindowInsets(paddingValues),
                 enterTransition = {
                     fadeIn(animationSpec = tween(200)) + slideInHorizontally(
                         initialOffsetX = { it / 4 },
@@ -1125,6 +1160,7 @@ fun TopBar(
     showNotificationPanel: Boolean = false,
     onNotificationBellClick: () -> Unit = {},
     notifications: List<com.sappho.audiobooks.data.remote.NotificationItem> = emptyList(),
+    bellState: BellState = BellState.LOADED,
     onDismissNotificationPanel: () -> Unit = {},
     onMarkAllNotificationsRead: () -> Unit = {},
     onNotificationClick: (com.sappho.audiobooks.data.remote.NotificationItem) -> Unit = {}
@@ -1357,6 +1393,7 @@ fun TopBar(
             ) {
                 NotificationPanel(
                     notifications = notifications,
+                    state = bellState,
                     onDismiss = onDismissNotificationPanel,
                     onMarkAllRead = onMarkAllNotificationsRead,
                     onNotificationClick = onNotificationClick

@@ -17,23 +17,22 @@ import javax.inject.Singleton
 class AuthRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    // Encrypted prefs for sensitive data (auth token only)
-    private val securePrefs: SharedPreferences = createEncryptedPrefs()
-
     // Plain prefs for non-sensitive data that must survive app updates
     private val plainPrefs: SharedPreferences =
         context.getSharedPreferences("sappho_prefs", Context.MODE_PRIVATE)
 
+    // Encrypted prefs for sensitive data (auth token only). Null while the
+    // phone's key store does not work: then nobody is signed in for the moment,
+    // what is stored stays, and the next read tries again.
+    @Volatile private var securePrefs: SharedPreferences? = null
+
     init {
-        // One-time migration: move non-sensitive data from encrypted to plain prefs
-        migrateToPlainPrefs()
+        openSecurePrefs(OPEN_ATTEMPTS)
     }
 
-    private val _isAuthenticated = MutableStateFlow(getTokenSync() != null && getServerUrlSync() != null)
+    private val _isAuthenticated = MutableStateFlow(
+        securePrefs?.getString(KEY_TOKEN, null) != null && getServerUrlSync() != null
+    )
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated
 
     // Triggered when server returns 401 Unauthorized
@@ -49,11 +48,40 @@ class AuthRepository @Inject constructor(
         _authError.value = false
     }
 
-    fun saveToken(token: String) {
-        securePrefs.edit().putString(KEY_TOKEN, token).apply()
-        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
-        notifyIfAccountChanged()
+    /**
+     * The only place that sets [securePrefs]. Readers take it without waiting
+     * for the lock, so it is ready before they can see it.
+     */
+    @Synchronized
+    private fun openSecurePrefs(attempts: Int, startOver: Boolean = false): SharedPreferences? {
+        securePrefs?.let { return it }
+        val opened = openEncryptedPrefs(attempts) ?: if (startOver) recreateEncryptedPrefs() else return null
+        prepare(opened)
+        securePrefs = opened
+        return opened
     }
+
+    private fun readableSecurePrefs(): SharedPreferences? =
+        securePrefs ?: reopenSecurePrefs()
+
+    /** Tells in the lock what it found, so it cannot undo what a sign-in or sign-out says. */
+    @Synchronized
+    private fun reopenSecurePrefs(): SharedPreferences? =
+        securePrefs ?: openSecurePrefs(attempts = 1)?.also { signInChanged() }
+
+    /** For a new sign-in: only that may replace a stored one that cannot be read. */
+    private fun writableSecurePrefs(): SharedPreferences = checkNotNull(openSecurePrefs(OPEN_ATTEMPTS, startOver = true))
+
+    /** Before anything in it is used. */
+    private fun prepare(securePrefs: SharedPreferences) {
+        // Ended while it could not be read
+        if (plainPrefs.getBoolean(KEY_SIGN_IN_ENDED, false) && securePrefs.edit().removeSignIn().commit()) {
+            plainPrefs.edit().remove(KEY_SIGN_IN_ENDED).apply()
+        }
+        migrateToPlainPrefs(securePrefs)
+    }
+
+    private fun SharedPreferences.Editor.removeSignIn() = remove(KEY_TOKEN).remove(KEY_REFRESH_TOKEN)
 
     // Listeners told when the signed-in account (server + user) changes:
     // login, logout, or a different user signing in. Token refreshes for the
@@ -79,44 +107,50 @@ class AuthRepository @Inject constructor(
     }
 
     fun getTokenSync(): String? {
-        return securePrefs.getString(KEY_TOKEN, null)
-    }
-
-    fun saveRefreshToken(token: String) {
-        securePrefs.edit().putString(KEY_REFRESH_TOKEN, token).apply()
+        return readableSecurePrefs()?.getString(KEY_TOKEN, null)
     }
 
     fun getRefreshTokenSync(): String? {
-        return securePrefs.getString(KEY_REFRESH_TOKEN, null)
+        return readableSecurePrefs()?.getString(KEY_REFRESH_TOKEN, null)
     }
 
-    fun clearRefreshToken() {
-        securePrefs.edit().remove(KEY_REFRESH_TOKEN).apply()
-    }
-
-    /**
-     * Persist a freshly issued access token (and, when present, its rotated
-     * refresh token). Reuses [saveToken] so isAuthenticated stays in sync.
-     */
+    /** A new sign-in: nothing of the one before stays, also when there is no refresh token. */
+    @Synchronized
     fun saveTokens(accessToken: String, refreshToken: String?) {
-        saveToken(accessToken)
-        if (refreshToken != null) {
-            saveRefreshToken(refreshToken)
-        }
+        val editor = writableSecurePrefs().edit().putString(KEY_TOKEN, accessToken)
+        if (refreshToken != null) editor.putString(KEY_REFRESH_TOKEN, refreshToken) else editor.remove(KEY_REFRESH_TOKEN)
+        editor.apply()
+        plainPrefs.edit().remove(KEY_SIGN_IN_ENDED).apply()
+        signInChanged()
     }
 
+    private fun signInChanged() {
+        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
+        notifyIfAccountChanged()
+    }
+
+    @Synchronized
     fun clearToken() {
-        securePrefs.edit()
-            .remove(KEY_TOKEN)
-            .remove(KEY_REFRESH_TOKEN)
-            .apply()
+        val stored = readableSecurePrefs()
+        if (stored != null) {
+            stored.edit().removeSignIn().apply()
+        } else {
+            plainPrefs.edit().putBoolean(KEY_SIGN_IN_ENDED, true).apply()
+        }
         _isAuthenticated.value = false
         notifyIfAccountChanged()
     }
 
+    /** A sign-in belongs to its server: another address ends it, also one that cannot be read now. */
+    @Synchronized
     fun saveServerUrl(url: String) {
-        plainPrefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/')).apply()
-        _isAuthenticated.value = getTokenSync() != null && getServerUrlSync() != null
+        val editor = plainPrefs.edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/'))
+        val stored = readableSecurePrefs()
+        if (AccountKey.normaliseServer(url) != AccountKey.normaliseServer(getServerUrlSync())) {
+            if (stored != null) stored.edit().removeSignIn().apply() else editor.putBoolean(KEY_SIGN_IN_ENDED, true)
+        }
+        editor.apply()
+        signInChanged()
     }
 
     fun getServerUrlSync(): String? {
@@ -132,6 +166,36 @@ class AuthRepository @Inject constructor(
      * scope the offline progress queue and downloads to one account.
      */
     fun getAccountKeySync(): String? = AccountKey.of(getServerUrlSync(), getTokenSync())
+
+    /** Server, access token and account that belong together, or null when signed out. */
+    fun currentSession(): Session? {
+        while (true) {
+            val server = getServerUrlSync() ?: return null
+            val token = getTokenSync() ?: return null
+            // Somebody signed in while these were read: read them again.
+            if (server != getServerUrlSync() || token != getTokenSync()) continue
+            return Session(server, token, AccountKey.of(server, token))
+        }
+    }
+
+    /**
+     * New tokens after a refresh with [usedRefreshToken], which stays when the
+     * server sent no other one. False, and nothing
+     * is saved, when that one is not in use any more: signed out meanwhile, or
+     * signed in as somebody else.
+     */
+    @Synchronized
+    fun rotateTokens(usedRefreshToken: String, accessToken: String, refreshToken: String?): Boolean {
+        if (getRefreshTokenSync() != usedRefreshToken) return false
+        saveTokens(accessToken, refreshToken ?: usedRefreshToken)
+        return true
+    }
+
+    /** [clearToken] after the server refused [usedRefreshToken], when that one is still in use. */
+    @Synchronized
+    fun clearRefusedToken(usedRefreshToken: String) {
+        if (getRefreshTokenSync() == usedRefreshToken) clearToken()
+    }
 
     // Cache user info for offline display
     fun saveUserInfo(username: String, displayName: String?, avatar: String?) {
@@ -201,7 +265,7 @@ class AuthRepository @Inject constructor(
      * Migrate non-sensitive data from encrypted prefs to plain prefs.
      * Runs once — if plain prefs already have a server URL, skip.
      */
-    private fun migrateToPlainPrefs() {
+    private fun migrateToPlainPrefs(securePrefs: SharedPreferences) {
         if (plainPrefs.getString(KEY_SERVER_URL, null) != null) return
         try {
             val serverUrl = securePrefs.getString(KEY_SERVER_URL, null)
@@ -233,62 +297,41 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    private fun createEncryptedPrefs(): SharedPreferences {
-        // Android Keystore is known to throw transient errors (e.g. right after
-        // device unlock or an OS update). Retry before falling back to the
-        // destructive wipe below — wiping on a transient failure permanently
-        // destroys valid tokens and forces a re-login. Retries are immediate
-        // (no sleep): this runs during Hilt singleton construction on the main
-        // thread, so any delay here is startup jank, and transient Keystore
-        // errors usually clear on the very next attempt.
-        var lastError: Exception? = null
-        repeat(CREATE_PREFS_MAX_ATTEMPTS) { attempt ->
+    /**
+     * Null when it cannot be opened. The Android Keystore is known to throw for
+     * a while, e.g. right after the phone is unlocked or an OS update, and a
+     * check in the background can meet that too. So a failure deletes nothing.
+     * Tries again at once, without a pause: this runs on the main thread.
+     */
+    private fun openEncryptedPrefs(attempts: Int): SharedPreferences? {
+        repeat(attempts) { attempt ->
             try {
-                return EncryptedSharedPreferences.create(
-                    context,
-                    PREFS_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
+                return createEncryptedPrefs()
             } catch (e: Exception) {
-                lastError = e
-                Log.w(
-                    "AuthRepository",
-                    "EncryptedSharedPreferences creation failed (attempt ${attempt + 1}/$CREATE_PREFS_MAX_ATTEMPTS)",
-                    e
-                )
+                Log.w("AuthRepository", "EncryptedSharedPreferences creation failed (attempt ${attempt + 1}/$attempts)", e)
             }
         }
+        return null
+    }
 
-        // Repeated failures — treat as true corruption and recreate from scratch.
-        Log.e("AuthRepository", "Failed to open encrypted preferences after retries, clearing corrupted data", lastError)
-        return run {
-            clearCorruptedData()
-            // Create new master key and prefs after clearing
-            val newMasterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_NAME,
-                newMasterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }
+    private fun createEncryptedPrefs(): SharedPreferences = EncryptedSharedPreferences.create(
+        context,
+        PREFS_NAME,
+        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+
+    private fun recreateEncryptedPrefs(): SharedPreferences {
+        Log.e("AuthRepository", "Encrypted preferences cannot be opened; starting over for the new sign-in")
+        clearCorruptedData()
+        return createEncryptedPrefs()
     }
 
     private fun clearCorruptedData() {
-        // Clear the SharedPreferences file
-        try {
-            val prefsFile = File(context.filesDir.parent, "shared_prefs/$PREFS_NAME.xml")
-            if (prefsFile.exists()) {
-                prefsFile.delete()
-                Log.d("AuthRepository", "Deleted corrupted prefs file")
-            }
-        } catch (e: Exception) {
-            Log.e("AuthRepository", "Failed to delete corrupted prefs file", e)
+        // Not only the file: the loaded preferences would stay, with the old keys
+        if (!context.deleteSharedPreferences(PREFS_NAME)) {
+            Log.e("AuthRepository", "Failed to delete corrupted prefs")
         }
 
         // Clear the master key from Android Keystore
@@ -315,9 +358,10 @@ class AuthRepository @Inject constructor(
 
     companion object {
         private const val PREFS_NAME = "secure_prefs"
-        private const val CREATE_PREFS_MAX_ATTEMPTS = 3
+        private const val OPEN_ATTEMPTS = 3
         private const val KEY_TOKEN = "auth_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
+        private const val KEY_SIGN_IN_ENDED = "sign_in_ended"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_USERNAME = "cached_username"
         private const val KEY_DISPLAY_NAME = "cached_display_name"

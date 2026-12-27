@@ -12,7 +12,10 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.sappho.audiobooks.R
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.SapphoApi
+import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.presentation.MainActivity
 import com.sappho.audiobooks.util.ProgressRequestBody
 import dagger.hilt.android.AndroidEntryPoint
@@ -23,6 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -37,6 +41,9 @@ class UploadService : Service() {
 
     @Inject
     lateinit var api: SapphoApi
+
+    @Inject
+    lateinit var authRepository: AuthRepository
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var uploadJob: Job? = null
@@ -215,13 +222,28 @@ class UploadService : Service() {
         notificationManager.notify(NOTIFICATION_ID, createNotification(text, percent))
     }
 
+    /** All files are uploaded as the person who chose them; signing out ends it. */
+    private fun startUpload(upload: suspend (Session?) -> Unit) {
+        val session = authRepository.currentSession()
+        val job = serviceScope.launch { OneAccount.run(session) { upload(session) } }
+        uploadJob = job
+        serviceScope.launch {
+            val signOut = launch {
+                authRepository.isAuthenticated.first { !it }
+                withContext(Dispatchers.Main) { if (job.isActive) cancelCurrentUpload() }
+            }
+            job.join()
+            signOut.cancel()
+        }
+    }
+
     private fun uploadSeparateBooks(
         uris: List<Uri>,
         title: String?,
         author: String?,
         narrator: String?
     ) {
-        uploadJob = serviceScope.launch {
+        startUpload { session ->
             val tempFiles = mutableListOf<File>()
             try {
                 var successCount = 0
@@ -248,7 +270,11 @@ class UploadService : Service() {
 
                 var cumulativeBytesUploaded = 0L
 
-                prepared.forEachIndexed { index, (tempFile, fileName) ->
+                for ((index, file) in prepared.withIndex()) {
+                    val (tempFile, fileName) = file
+                    // Each of the rest would fail as well.
+                    val isOver = authRepository.currentSession()?.let { now -> session?.isSameSignIn(now) } != true
+                    if (index > 0 && isOver) throw IOException("signed out")
                     val bytesBeforeThisFile = cumulativeBytesUploaded
                     val fileLabel = if (prepared.size > 1) "(${index + 1}/${prepared.size}) $fileName" else fileName
 
@@ -332,7 +358,7 @@ class UploadService : Service() {
         title: String?,
         author: String?
     ) {
-        uploadJob = serviceScope.launch {
+        startUpload { _ ->
             val tempFiles = mutableListOf<File>()
             try {
                 // Prepare all files

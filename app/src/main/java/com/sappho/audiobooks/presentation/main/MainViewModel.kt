@@ -8,6 +8,8 @@ import com.sappho.audiobooks.data.remote.NotificationItem
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.domain.model.UploadState
 import com.sappho.audiobooks.domain.model.User
+import com.sappho.audiobooks.notifications.PhoneNotifications
+import com.sappho.audiobooks.presentation.notifications.BellState
 import com.sappho.audiobooks.service.UploadService
 import com.sappho.audiobooks.service.UploadServiceState
 import com.sappho.audiobooks.service.UploadStatus
@@ -40,7 +42,8 @@ class MainViewModel @Inject constructor(
     val playerState: com.sappho.audiobooks.service.PlayerState,
     val castHelper: com.sappho.audiobooks.cast.CastHelper,
     val playbackController: com.sappho.audiobooks.service.PlaybackController,
-    private val downloadManager: com.sappho.audiobooks.download.DownloadManager
+    private val downloadManager: com.sappho.audiobooks.download.DownloadManager,
+    val phoneNotifications: PhoneNotifications
 ) : ViewModel() {
 
     // Expose only the download state the UI needs — not the manager itself
@@ -79,6 +82,9 @@ class MainViewModel @Inject constructor(
 
     private val _notifications = MutableStateFlow<List<NotificationItem>>(emptyList())
     val notifications: StateFlow<List<NotificationItem>> = _notifications
+
+    private val _bellState = MutableStateFlow(BellState.LOADING)
+    val bellState: StateFlow<BellState> = _bellState
 
     init {
         _serverUrl.value = authRepository.getServerUrlSync()
@@ -277,7 +283,9 @@ class MainViewModel @Inject constructor(
                 try {
                     val response = api.getUnreadNotificationCount()
                     if (response.isSuccessful) {
-                        _unreadNotificationCount.value = response.body()?.count ?: 0
+                        val count = response.body()?.count ?: 0
+                        _unreadNotificationCount.value = count
+                        if (count == 0) phoneNotifications.allRead()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -291,15 +299,18 @@ class MainViewModel @Inject constructor(
 
     fun loadNotifications() {
         viewModelScope.launch {
+            _bellState.value = BellState.LOADING
             try {
-                val response = api.getNotifications()
+                val response = api.getNotifications(BELL_LIMIT)
+                _bellState.value = if (response.isSuccessful) BellState.LOADED else BellState.FAILED
                 if (response.isSuccessful) {
                     _notifications.value = response.body() ?: emptyList()
+                    phoneNotifications.bellSeen(_notifications.value, BELL_LIMIT)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Ignore errors
+                _bellState.value = BellState.FAILED
             }
         }
     }
@@ -309,12 +320,16 @@ class MainViewModel @Inject constructor(
             try {
                 val response = api.markNotificationRead(id)
                 if (response.isSuccessful) {
+                    phoneNotifications.read(id)
                     // Update local state
+                    val wasRead = _notifications.value.any { it.id == id && it.isRead == 1 }
                     _notifications.value = _notifications.value.map {
                         if (it.id == id) it.copy(isRead = 1) else it
                     }
-                    _unreadNotificationCount.value =
-                        (_unreadNotificationCount.value - 1).coerceAtLeast(0)
+                    if (!wasRead) {
+                        _unreadNotificationCount.value =
+                            (_unreadNotificationCount.value - 1).coerceAtLeast(0)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -333,6 +348,7 @@ class MainViewModel @Inject constructor(
                         it.copy(isRead = 1)
                     }
                     _unreadNotificationCount.value = 0
+                    phoneNotifications.allRead()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -340,5 +356,9 @@ class MainViewModel @Inject constructor(
                 // Ignore errors
             }
         }
+    }
+
+    private companion object {
+        const val BELL_LIMIT = 50
     }
 }

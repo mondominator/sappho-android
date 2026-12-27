@@ -3,6 +3,7 @@ package com.sappho.audiobooks.data.remote
 import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.di.NetworkModule
 import io.mockk.every
 import io.mockk.mockk
@@ -29,6 +30,7 @@ class ReadingListApiTest {
 
         every { authRepository.getServerUrlSync() } returns mockWebServer.url("/").toString()
         every { authRepository.getTokenSync() } returns "test-token"
+        every { authRepository.currentSession() } returns Session(mockWebServer.url("/").toString(), "test-token", null)
 
         val refreshApi = mockk<SapphoApi>(relaxed = true)
         val okHttpClient = NetworkModule.provideOkHttpClient(mockk(relaxed = true), authRepository, refreshApi)

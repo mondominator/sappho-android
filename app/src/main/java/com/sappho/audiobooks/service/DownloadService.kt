@@ -12,8 +12,10 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.sappho.audiobooks.R
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.download.DownloadQueue
@@ -41,6 +43,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+
+/** A book that waits, and who asked for it. */
+private class DownloadRequest(val title: String, val author: String, val session: Session?) {
+    fun isStillFrom(now: Session?) = if (session == null) now == null else now?.isSameSignIn(session) == true
+}
 
 @AndroidEntryPoint
 class DownloadService : Service() {
@@ -72,7 +79,7 @@ class DownloadService : Service() {
     // Queue + the currently transferring download. All access under [lock].
     private val lock = Any()
     private val queue = DownloadQueue()
-    private val titles = mutableMapOf<Int, Pair<String, String>>()
+    private val requests = mutableMapOf<Int, DownloadRequest>()
     private var worker: Job? = null
     private var activeJob: Job? = null
     // Cancelling the coroutine alone does NOT interrupt the blocking read; the
@@ -150,8 +157,9 @@ class DownloadService : Service() {
     }
 
     private fun enqueue(audiobookId: Int, title: String, author: String) {
+        val request = DownloadRequest(title, author, authRepository.currentSession())
         synchronized(lock) {
-            titles[audiobookId] = title to author
+            requests[audiobookId] = request
             val result = queue.enqueue(audiobookId)
             if (result != DownloadQueue.EnqueueResult.ALREADY_PRESENT) {
                 downloadManager.updateDownloadStateExternal(audiobookId, DownloadState(
@@ -170,6 +178,10 @@ class DownloadService : Service() {
     private fun pumpLocked() {
         if (worker?.isActive == true) return
         worker = serviceScope.launch {
+            // Signing out ends them all: what waits belongs to that person.
+            val signOut = launch {
+                authRepository.isAuthenticated.collect { if (!it) cancelAll() }
+            }
             if (!swept) {
                 // First run in this service instance, before any transfer starts:
                 // leftover .part or untracked files are from a crash or a failed
@@ -179,16 +191,25 @@ class DownloadService : Service() {
             }
             while (true) {
                 val id = synchronized(lock) { queue.takeNext() } ?: break
-                val (title, author) = synchronized(lock) { titles[id] } ?: ("Audiobook" to "")
-                val job = serviceScope.launch { runDownload(id, title, author) }
-                synchronized(lock) { activeJob = job }
-                job.join()
+                val session = authRepository.currentSession()
+                val request = synchronized(lock) { requests[id] }
+                // Somebody else can have signed in before [signOut] saw it.
+                if (request?.isStillFrom(session) == true) {
+                    val job = serviceScope.launch {
+                        OneAccount.run(session) { runDownload(id, request.title, request.author, session) }
+                    }
+                    synchronized(lock) { activeJob = job }
+                    job.join()
+                } else {
+                    downloadManager.clearDownloadState(id)
+                }
                 synchronized(lock) {
                     activeJob = null
                     queue.finish(id)
-                    titles.remove(id)
+                    requests.remove(id)
                 }
             }
+            signOut.cancel()
             withContext(Dispatchers.Main) { stopIfIdle(calledFromWorker = true) }
         }
     }
@@ -220,10 +241,21 @@ class DownloadService : Service() {
                 }
             }
             DownloadQueue.CancelResult.REMOVED_FROM_QUEUE -> {
-                synchronized(lock) { titles.remove(audiobookId) }
+                synchronized(lock) { requests.remove(audiobookId) }
                 downloadManager.clearDownloadState(audiobookId)
             }
             DownloadQueue.CancelResult.NOT_FOUND -> downloadManager.clearDownloadState(audiobookId)
+        }
+    }
+
+    private fun cancelAll() {
+        synchronized(lock) {
+            queue.clearWaiting().forEach {
+                requests.remove(it)
+                downloadManager.clearDownloadState(it)
+            }
+            activeCall?.cancel()
+            activeJob?.cancel()
         }
     }
 
@@ -308,14 +340,14 @@ class DownloadService : Service() {
     }
 
     /** One book, start to finish. Never throws except for cancellation. */
-    private suspend fun runDownload(audiobookId: Int, title: String, author: String) {
+    private suspend fun runDownload(audiobookId: Int, title: String, author: String, session: Session?) {
         updateNotification(title, author, 0)
         downloadManager.updateDownloadStateExternal(audiobookId, DownloadState(
             audiobookId = audiobookId, progress = 0f, isDownloading = true, isCompleted = false
         ))
         var finalFile: File? = null
         try {
-            val serverUrl = authRepository.getServerUrlSync() ?: throw IOException("Not signed in")
+            if (session == null) throw IOException("Not signed in")
             val downloadsDir = downloadManager.downloadsDirForCurrentAccount()
                 ?: throw IOException("Not signed in")
             if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
@@ -329,7 +361,7 @@ class DownloadService : Service() {
             val audiobook = api.getAudiobook(audiobookId).body()
                 ?: throw IOException("Couldn't load book details")
 
-            val (etag, totalBytes) = transferWithResume(serverUrl, audiobookId, target, title, author)
+            val (etag, totalBytes) = transferWithResume(session, audiobookId, target, title, author)
 
             val chapters = try {
                 val chaptersResponse = api.getChapters(audiobookId)
@@ -341,6 +373,8 @@ class DownloadService : Service() {
                 emptyList()
             }
 
+            // The file is in that person's folder.
+            if (authRepository.currentSession()?.isSameSignIn(session) != true) throw IOException("Signed out")
             downloadManager.saveDownloadedBook(
                 audiobook, target.absolutePath, target.length(), chapters,
                 etag = etag, serverFileSize = totalBytes
@@ -383,7 +417,7 @@ class DownloadService : Service() {
      * and total size for later change detection.
      */
     private suspend fun transferWithResume(
-        serverUrl: String,
+        session: Session,
         audiobookId: Int,
         target: File,
         title: String,
@@ -396,7 +430,7 @@ class DownloadService : Service() {
             attempt++
             currentCoroutineContext().ensureActive()
             try {
-                val result = transferOnce(serverUrl, audiobookId, part, etagFile, title, author)
+                val result = transferOnce(session, audiobookId, part, etagFile, title, author)
                 if (part.exists() && !part.renameTo(target)) {
                     throw IOException("Couldn't move downloaded file into place")
                 }
@@ -417,7 +451,7 @@ class DownloadService : Service() {
     private class NonRetryableDownloadException(message: String) : IOException(message)
 
     private suspend fun transferOnce(
-        serverUrl: String,
+        session: Session,
         audiobookId: Int,
         part: File,
         etagFile: File,
@@ -427,7 +461,9 @@ class DownloadService : Service() {
         val existing = if (part.exists()) part.length() else 0L
         val savedEtag = if (etagFile.exists()) etagFile.readText().trim().ifEmpty { null } else null
 
-        val requestBuilder = Request.Builder().url("$serverUrl/api/audiobooks/$audiobookId/stream")
+        val requestBuilder = Request.Builder()
+            .url("${session.serverUrl}/api/audiobooks/$audiobookId/stream")
+            .tag(Session::class.java, session)
         DownloadResume.requestHeaders(existing, savedEtag).forEach { (k, v) -> requestBuilder.header(k, v) }
 
         val call = downloadClient.newCall(requestBuilder.build())

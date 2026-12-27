@@ -2,6 +2,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="secure_prefs.xml" />
+        <!-- "Notifications on this phone" is about this phone -->
+        <exclude domain="sharedpref" path="phone_notifications.xml" />
         <exclude domain="sharedpref" path="__androidx_security_crypto_encrypted_prefs__.xml" />
         <!-- Downloads are gigabytes and re-downloadable; the queue is session-bound -->
         <exclude domain="file" path="audiobooks/" />
@@ -10,6 +12,8 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="secure_prefs.xml" />
+        <!-- "Notifications on this phone" is about this phone -->
+        <exclude domain="sharedpref" path="phone_notifications.xml" />
         <exclude domain="sharedpref" path="__androidx_security_crypto_encrypted_prefs__.xml" />
         <exclude domain="file" path="audiobooks/" />
         <exclude domain="file" path="downloads_metadata.json" />

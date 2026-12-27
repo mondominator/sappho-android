@@ -1,0 +1,4 @@
+• Notifications on this phone: turn them on in Settings to hear about new books and the wishlist.
+• The bell shows wishlist news.
+• Your place is kept when the server is restarting.
+• Switching accounts: uploads, downloads and progress stay with the person who started them.

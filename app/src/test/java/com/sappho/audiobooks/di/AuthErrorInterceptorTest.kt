@@ -2,6 +2,7 @@ package com.sappho.audiobooks.di
 
 import com.google.common.truth.Truth.assertThat
 import com.sappho.audiobooks.data.repository.AuthRepository
+import com.sappho.audiobooks.data.repository.Session
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -22,6 +23,7 @@ class AuthErrorInterceptorTest {
     private lateinit var mockWebServer: MockWebServer
     private lateinit var authRepository: AuthRepository
     private lateinit var client: OkHttpClient
+    private val session = Session("https://books.example", "token", "https://books.example#1")
 
     @Before
     fun setup() {
@@ -29,6 +31,8 @@ class AuthErrorInterceptorTest {
         mockWebServer.start()
         authRepository = mockk(relaxed = true)
         every { authRepository.getServerUrlSync() } returns mockWebServer.url("/").toString().trimEnd('/')
+        every { authRepository.currentSession() } returns session
+        every { authRepository.getRefreshTokenSync() } returns null
         client = OkHttpClient.Builder()
             .addInterceptor(NetworkModule.authErrorInterceptor(authRepository))
             .build()
@@ -43,7 +47,8 @@ class AuthErrorInterceptorTest {
         mockWebServer.enqueue(
             MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json").setBody(body)
         )
-        val request = Request.Builder().url(mockWebServer.url("/api/audiobooks/7/stream")).build()
+        val request = Request.Builder().url(mockWebServer.url("/api/audiobooks/7/stream"))
+            .tag(Session::class.java, session).build()
         return client.newCall(request).execute().use { it.code to it.body!!.string() }
     }
 

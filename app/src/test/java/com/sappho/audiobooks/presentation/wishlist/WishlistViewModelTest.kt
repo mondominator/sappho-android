@@ -34,6 +34,7 @@ class WishlistViewModelTest {
     private val authRepository = mockk<AuthRepository> {
         every { getCachedDisplayName() } returns "Ann"
         every { getCachedUsername() } returns "ann1"
+        every { currentSession() } returns null
     }
     private fun wishlistViewModel() = WishlistViewModel(api, authRepository)
     private val mine = WishlistItem(1, "Tin Harbour", "Ann", canEdit = true)

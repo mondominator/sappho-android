@@ -9,6 +9,7 @@ import com.sappho.audiobooks.cast.discovery.SsdpDiscovery
 import com.sappho.audiobooks.cast.targets.AirPlayCastTarget
 import com.sappho.audiobooks.cast.targets.ChromecastTarget
 import com.sappho.audiobooks.cast.targets.KodiCastTarget
+import com.sappho.audiobooks.data.remote.OneAccount
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
@@ -406,20 +407,25 @@ class CastManager @Inject constructor(
         if (state == "playing" && position == lastReportedPosition) return
         lastReportedPosition = position
         playerState.updatePosition(position)
-        try {
-            val response = api.updateProgress(
-                book.id,
-                ProgressUpdateRequest(position = position.toInt(), completed = 0, state = state)
-            )
-            if (response.isSuccessful) {
-                downloadManager.clearPendingProgress(book.id)
-            } else {
-                downloadManager.saveOfflineProgress(book.id, position.toInt())
-            }
+        val session = authRepository.currentSession()
+        val hasServerIt = try {
+            OneAccount.run(session) {
+                api.updateProgress(
+                    book.id,
+                    ProgressUpdateRequest(position = position.toInt(), completed = 0, state = state)
+                )
+            }.isSuccessful
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Cast progress sync failed; queued for retry", e)
+            false
+        }
+        // The queue is that of whoever is signed in now.
+        if (authRepository.getAccountKeySync() != session?.account) return
+        if (hasServerIt) {
+            downloadManager.clearPendingProgress(book.id)
+        } else {
             downloadManager.saveOfflineProgress(book.id, position.toInt())
         }
     }
