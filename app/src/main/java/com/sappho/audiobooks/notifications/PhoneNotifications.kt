@@ -54,8 +54,26 @@ class PhoneNotifications @Inject constructor(
     private val _tap = MutableStateFlow<NotificationTap?>(null)
     val tap: StateFlow<NotificationTap?> = _tap.asStateFlow()
 
+    /** How often the account or the switch has changed. */
+    @Volatile private var changes = 0
+
     init {
         authRepository.addAccountChangeListener(::accountChanged)
+    }
+
+    /**
+     * Runs [act] in the lock with the account as it is then. The account is
+     * read before: [AuthRepository] calls [accountChanged] while it holds its
+     * own lock, so asking it from inside ours could make both wait for ever.
+     */
+    private inline fun <T> withAccount(act: (String?) -> T): T {
+        while (true) {
+            val before = changes
+            val account = authRepository.getAccountKeySync()
+            synchronized(this) {
+                if (changes == before) return act(account)
+            }
+        }
     }
 
     /** False when the person switched them off for the app in the phone's settings. */
@@ -65,9 +83,8 @@ class PhoneNotifications @Inject constructor(
             manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    @Synchronized
-    fun turnOn() {
-        val account = authRepository.getAccountKeySync() ?: return
+    fun turnOn() = withAccount { account ->
+        if (account == null) return
         // No newest id yet: the first check only notes where to start.
         prefs.edit().clear().putString(KEY_ACCOUNT, account).apply()
         _enabled.value = true
@@ -77,27 +94,29 @@ class PhoneNotifications @Inject constructor(
     /** Also at sign-out: nothing of the account is left on the phone. */
     @Synchronized
     fun turnOff() {
+        changes++
         prefs.edit().clear().apply()
         _enabled.value = false
         stop()
     }
 
     /** The app was opened. Checks stop when the sign-in has expired, see [check]. */
-    @Synchronized
-    fun appOpened() {
-        if (isOnFor(authRepository.getAccountKeySync())) schedule()
-    }
+    fun appOpened() = withAccount { if (isOnFor(it)) schedule() }
 
     /** Signed out, by the person ([turnOff] as well) or because the sign-in expired. */
     @Synchronized
     fun signedOut() {
+        changes++
         _enabled.value = false
         stop()
     }
 
+    /** [AuthRepository] calls it in its lock, so [account] is the latest. */
+    private fun accountChanged() = accountChanged(authRepository.getAccountKeySync())
+
     @Synchronized
-    private fun accountChanged() {
-        val account = authRepository.getAccountKeySync()
+    private fun accountChanged(account: String?) {
+        changes++
         when {
             account == null -> signedOut()
             isOnFor(account) -> {
@@ -124,9 +143,9 @@ class PhoneNotifications @Inject constructor(
             return
         }
         val items = response.body().takeIf { response.isSuccessful } ?: return
-        synchronized(this) {
+        withAccount { now ->
             // Signed out, or another account, while the server was answering.
-            if (!isOnFor(authRepository.getAccountKeySync()) || !isOnFor(account)) return
+            if (now != account || !isOnFor(account)) return
             val digest = if (prefs.contains(KEY_LAST_ID)) {
                 NotificationDigest.of(items, prefs.getInt(KEY_LAST_ID, 0))
             } else {
@@ -138,7 +157,7 @@ class PhoneNotifications @Inject constructor(
             if (newest < seenBefore && prefs.getInt(KEY_LAST_ID, 0) == seenBefore) {
                 prefs.edit().putInt(KEY_LAST_ID, newest).apply()
             }
-            bellSeen(items, NotificationDigest.LIMIT)
+            noteSeen(items, NotificationDigest.LIMIT)
             digest?.let(::show)
         }
     }
@@ -147,9 +166,9 @@ class PhoneNotifications @Inject constructor(
      * The newest [limit] notifications of the bell are known. What has been
      * read leaves the screen, and none of these comes up (again).
      */
-    @Synchronized
-    fun bellSeen(items: List<NotificationItem>, limit: Int) {
-        if (!isOnFor(authRepository.getAccountKeySync())) return
+    fun bellSeen(items: List<NotificationItem>, limit: Int) = withAccount { if (isOnFor(it)) noteSeen(items, limit) }
+
+    private fun noteSeen(items: List<NotificationItem>, limit: Int) {
         val newest = maxOf(items.maxOfOrNull { it.id } ?: 0, prefs.getInt(KEY_LAST_ID, 0))
         prefs.edit().putInt(KEY_LAST_ID, newest).apply()
         shown().forEach { (tag, ids) ->

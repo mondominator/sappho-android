@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -196,13 +197,30 @@ class OneAccountJobsTest {
 
     @Test
     fun `signing out ends the downloads that wait`() {
+        downloadThree(onFirst = { signIn(null) }, afterwards = { signIn("theirs") })
+        assertThat(asked).containsExactly("GET /api/audiobooks/1 mine")
+    }
+
+    /** Signed out so shortly that nobody was told. */
+    @Test
+    fun `the downloads that wait are not made as somebody else`() {
+        downloadThree(onFirst = { token = "theirs" })
+        assertThat(asked).containsExactly("GET /api/audiobooks/1 mine")
+        for (id in 2..3) verify { downloads.clearDownloadState(id) }
+    }
+
+    private fun downloadThree(onFirst: () -> Unit, afterwards: () -> Unit = {}) {
         every { downloads.downloadsDirForCurrentAccount() } answers { account?.let { tmp.root } }
         val service = Robolectric.buildService(DownloadService::class.java).get()
         inject(service, "authRepository", auth)
         inject(service, "downloadManager", downloads)
         inject(service, "api", api)
         inject(service, "okHttpClient", client)
-        onRequest = { signIn(if (it == 1) null else "theirs") }
+        val allWait = CountDownLatch(1)
+        onRequest = {
+            allWait.await(20, TimeUnit.SECONDS)
+            if (it == 1) onFirst()
+        }
         answer = { MockResponse().setResponseCode(404).setBody("{}").setHeadersDelay(1, TimeUnit.SECONDS) }
         for (id in 1..3) {
             service.onStartCommand(
@@ -212,13 +230,14 @@ class OneAccountJobsTest {
             )
         }
         waitUntil { asked.isNotEmpty() }
-        signIn("theirs")
+        allWait.countDown()
+        waitUntil { token != "mine" }
+        afterwards()
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
         while (System.nanoTime() < end) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(20)
         }
-        assertThat(asked).containsExactly("GET /api/audiobooks/1 mine")
     }
 
     // Many books at once

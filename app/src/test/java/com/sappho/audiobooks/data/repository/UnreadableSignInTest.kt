@@ -6,13 +6,18 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
+import com.sappho.audiobooks.notifications.PhoneNotifications
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkConstructor
 import io.mockk.unmockkStatic
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.AEADBadTagException
 import kotlin.concurrent.thread
@@ -33,6 +38,7 @@ class UnreadableSignInTest {
     private val plain = context.getSharedPreferences("sappho_prefs", Context.MODE_PRIVATE)
     private var readable = false
     private var beforeChange = {}
+    private var whenOpening = {}
 
     @Before
     fun setup() {
@@ -49,6 +55,7 @@ class UnreadableSignInTest {
             )
         } answers {
             if (!readable) throw java.security.KeyStoreException("busy")
+            whenOpening()
             object : SharedPreferences by secure {
                 override fun edit(): SharedPreferences.Editor {
                     beforeChange()
@@ -178,6 +185,40 @@ class UnreadableSignInTest {
     @Test
     fun `nobody sees an ended sign-in while it is removed`() {
         assertThat(readWhileOpening { it.getTokenSync() }).containsExactly(null, null)
+    }
+
+    /** Reading opens the store, which tells the notifications, while they ask who is signed in. */
+    @Test
+    fun `the store and the notifications do not wait for each other`() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
+        val token = "x." + Base64.getUrlEncoder().encodeToString("{\"id\":1}".toByteArray()) + ".x"
+        secure.edit().putString("auth_token", token).commit()
+        val asks: Map<String, (PhoneNotifications) -> Unit> = mapOf(
+            "appOpened" to { it.appOpened() },
+            "turnOn" to { it.turnOn() },
+            "bellSeen" to { it.bellSeen(emptyList(), 50) }
+        )
+        for ((name, ask) in asks) {
+            readable = false
+            val auth = AuthRepository(context)
+            val phone = PhoneNotifications(context, mockk(), auth)
+            var asking: Thread? = null
+            whenOpening = {
+                whenOpening = {}
+                asking = thread(isDaemon = true) { ask(phone) }.also { other ->
+                    val end = System.nanoTime() + 5_000_000_000
+                    while (other.state != Thread.State.BLOCKED && System.nanoTime() < end) Thread.sleep(5)
+                }
+            }
+            readable = true
+            val reading = thread(isDaemon = true) { auth.getTokenSync() }
+
+            reading.join(10_000)
+            assertWithMessage("$name: reading").that(reading.isAlive).isFalse()
+            asking!!.join(10_000)
+            assertWithMessage(name).that(asking!!.isAlive).isFalse()
+            assertThat(auth.getAccountKeySync()).isEqualTo("$FIRST#1")
+        }
     }
 
     /** The key is gone for good. Real preferences: they stay in memory when only their file is deleted. */

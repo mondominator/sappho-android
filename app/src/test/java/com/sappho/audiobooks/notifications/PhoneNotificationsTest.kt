@@ -85,6 +85,40 @@ class PhoneNotificationsTest {
         coVerify(exactly = 0) { api.checkNotifications(any(), any()) }
     }
 
+    /** [next] signs in, or nobody, right after the account was read for [act]. */
+    private fun changedMeanwhile(next: String?, act: () -> Unit) {
+        val before = account
+        var isFirst = true
+        every { auth.getAccountKeySync() } answers {
+            if (isFirst) {
+                isFirst = false
+                signIn(next)
+                before
+            } else {
+                account
+            }
+        }
+        act()
+    }
+
+    @Test
+    fun `an account that changes meanwhile counts`() = runTest {
+        turnedOn(bell(1))
+        changedMeanwhile(null) { phone.appOpened() }
+        assertThat(checksScheduled()).isFalse()
+
+        account = "https://books.example#1"
+        changedMeanwhile(null) { phone.turnOn() }
+        assertThat(phone.enabled.value).isFalse()
+        assertThat(checksScheduled()).isFalse()
+
+        account = "https://books.example#1"
+        changedMeanwhile("https://books.example#2") { phone.turnOn() }
+        assertThat(phone.enabled.value).isTrue()
+        signIn("https://books.example#2")
+        assertThat(phone.enabled.value).isTrue()
+    }
+
     @Test
     fun `starts from now, then shows each new one once`() = runTest {
         turnedOn(bell(3), bell(2), bell(1))

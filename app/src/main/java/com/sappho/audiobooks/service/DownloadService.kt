@@ -34,7 +34,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -44,6 +43,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+
+/** A book that waits, and who asked for it. */
+private class DownloadRequest(val title: String, val author: String, val session: Session?) {
+    fun isStillFrom(now: Session?) = if (session == null) now == null else now?.isSameSignIn(session) == true
+}
 
 @AndroidEntryPoint
 class DownloadService : Service() {
@@ -75,7 +79,7 @@ class DownloadService : Service() {
     // Queue + the currently transferring download. All access under [lock].
     private val lock = Any()
     private val queue = DownloadQueue()
-    private val titles = mutableMapOf<Int, Pair<String, String>>()
+    private val requests = mutableMapOf<Int, DownloadRequest>()
     private var worker: Job? = null
     private var activeJob: Job? = null
     // Cancelling the coroutine alone does NOT interrupt the blocking read; the
@@ -153,8 +157,9 @@ class DownloadService : Service() {
     }
 
     private fun enqueue(audiobookId: Int, title: String, author: String) {
+        val request = DownloadRequest(title, author, authRepository.currentSession())
         synchronized(lock) {
-            titles[audiobookId] = title to author
+            requests[audiobookId] = request
             val result = queue.enqueue(audiobookId)
             if (result != DownloadQueue.EnqueueResult.ALREADY_PRESENT) {
                 downloadManager.updateDownloadStateExternal(audiobookId, DownloadState(
@@ -175,8 +180,7 @@ class DownloadService : Service() {
         worker = serviceScope.launch {
             // Signing out ends them all: what waits belongs to that person.
             val signOut = launch {
-                authRepository.isAuthenticated.first { !it }
-                cancelAll()
+                authRepository.isAuthenticated.collect { if (!it) cancelAll() }
             }
             if (!swept) {
                 // First run in this service instance, before any transfer starts:
@@ -187,17 +191,22 @@ class DownloadService : Service() {
             }
             while (true) {
                 val id = synchronized(lock) { queue.takeNext() } ?: break
-                val (title, author) = synchronized(lock) { titles[id] } ?: ("Audiobook" to "")
                 val session = authRepository.currentSession()
-                val job = serviceScope.launch {
-                    OneAccount.run(session) { runDownload(id, title, author, session) }
+                val request = synchronized(lock) { requests[id] }
+                // Somebody else can have signed in before [signOut] saw it.
+                if (request?.isStillFrom(session) == true) {
+                    val job = serviceScope.launch {
+                        OneAccount.run(session) { runDownload(id, request.title, request.author, session) }
+                    }
+                    synchronized(lock) { activeJob = job }
+                    job.join()
+                } else {
+                    downloadManager.clearDownloadState(id)
                 }
-                synchronized(lock) { activeJob = job }
-                job.join()
                 synchronized(lock) {
                     activeJob = null
                     queue.finish(id)
-                    titles.remove(id)
+                    requests.remove(id)
                 }
             }
             signOut.cancel()
@@ -232,7 +241,7 @@ class DownloadService : Service() {
                 }
             }
             DownloadQueue.CancelResult.REMOVED_FROM_QUEUE -> {
-                synchronized(lock) { titles.remove(audiobookId) }
+                synchronized(lock) { requests.remove(audiobookId) }
                 downloadManager.clearDownloadState(audiobookId)
             }
             DownloadQueue.CancelResult.NOT_FOUND -> downloadManager.clearDownloadState(audiobookId)
@@ -242,7 +251,7 @@ class DownloadService : Service() {
     private fun cancelAll() {
         synchronized(lock) {
             queue.clearWaiting().forEach {
-                titles.remove(it)
+                requests.remove(it)
                 downloadManager.clearDownloadState(it)
             }
             activeCall?.cancel()
