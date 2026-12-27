@@ -83,7 +83,7 @@ class PhoneNotifications @Inject constructor(
             manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    fun turnOn() = withAccount { account ->
+    fun turnOn(): Unit = withAccount { account ->
         if (account == null) return
         // No newest id yet: the first check only notes where to start.
         prefs.edit().clear().putString(KEY_ACCOUNT, account).apply()

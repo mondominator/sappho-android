@@ -746,8 +746,17 @@ fun PlayerScreen(
                             label = "thumbGlow"
                         )
 
+                        // Material 3 1.5 keeps custom thumbs and tracks only on the
+                        // state-based Slider.
+                        val seekRange = 0f..duration.toFloat().coerceAtLeast(1f)
+                        val seekValue = if (duration > 0) displayedPosition else 0f
+                        val seekState = remember(seekRange) {
+                            SliderState(value = seekValue, trackRange = seekRange)
+                        }
+                        seekState.value = seekValue
+
                         Slider(
-                            value = if (duration > 0) displayedPosition else 0f,
+                            state = seekState,
                             onValueChange = { newValue ->
                                 if (!isDragging) {
                                     // Capture playing state when drag starts
@@ -765,7 +774,6 @@ fun PlayerScreen(
                                 }
                                 isDragging = false
                             },
-                            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
                             thumb = {
                                 Box(
                                     modifier = Modifier
@@ -785,9 +793,9 @@ fun PlayerScreen(
                                 )
                             },
                             track = { sliderState ->
-                                val fraction = if (sliderState.valueRange.endInclusive > sliderState.valueRange.start) {
-                                    (sliderState.value - sliderState.valueRange.start) /
-                                    (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+                                val fraction = if (sliderState.trackRange.endInclusive > sliderState.trackRange.start) {
+                                    (sliderState.value - sliderState.trackRange.start) /
+                                    (sliderState.trackRange.endInclusive - sliderState.trackRange.start)
                                 } else 0f
                                 Box(
                                     modifier = Modifier
