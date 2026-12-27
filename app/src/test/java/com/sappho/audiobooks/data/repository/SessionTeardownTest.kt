@@ -5,6 +5,7 @@ import com.sappho.audiobooks.data.remote.LogoutRequest
 import com.sappho.audiobooks.data.remote.MessageResponse
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.KeptDownloads
 import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.service.PlaybackController
 import com.sappho.audiobooks.service.PlayerState
@@ -34,6 +35,7 @@ class SessionTeardownTest {
     private val playerState = mockk<PlayerState>(relaxed = true)
     private val playback = mockk<PlaybackController>(relaxed = true)
     private val phoneNotifications = mockk<PhoneNotifications>(relaxed = true)
+    private val kept = mockk<KeptDownloads>(relaxed = true)
     private lateinit var teardown: SessionTeardown
 
     @Before
@@ -41,7 +43,7 @@ class SessionTeardownTest {
         every { context.cacheDir } returns tmp.root
         every { auth.getAccountKeySync() } returns "https://s#1"
         every { auth.getRefreshTokenSync() } returns "refresh-123"
-        teardown = SessionTeardown(context, api, auth, downloads, playerState, playback, phoneNotifications)
+        teardown = SessionTeardown(context, api, auth, downloads, playerState, playback, phoneNotifications, kept)
     }
 
     @Test
@@ -54,6 +56,7 @@ class SessionTeardownTest {
             playback.stopAllForLogout(true)
             api.logout(LogoutRequest("refresh-123"))
             downloads.clearPendingProgressForAccount("https://s#1")
+            kept.forget()
             auth.clearToken()
         }
         verify { auth.clearUserInfo() }
@@ -79,6 +82,7 @@ class SessionTeardownTest {
         coVerify { playback.stopAllForLogout(false) }
         coVerify(exactly = 0) { api.logout(any()) }
         verify(exactly = 0) { downloads.clearPendingProgressForAccount(any()) }
+        verify(exactly = 0) { kept.forget() }
         verify { auth.clearToken() }
     }
 

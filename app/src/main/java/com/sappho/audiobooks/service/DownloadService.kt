@@ -19,8 +19,10 @@ import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.download.DownloadQueue
+import com.sappho.audiobooks.download.DownloadRequest
 import com.sappho.audiobooks.download.DownloadResume
 import com.sappho.audiobooks.download.DownloadState
+import com.sappho.audiobooks.download.KeptDownloads
 import com.sappho.audiobooks.presentation.MainActivity
 import com.sappho.audiobooks.util.RemoteErrors
 import com.sappho.audiobooks.util.parseApiErrorCode
@@ -44,11 +46,6 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
-/** A book that waits, and who asked for it. */
-private class DownloadRequest(val title: String, val author: String, val session: Session?) {
-    fun isStillFrom(now: Session?) = if (session == null) now == null else now?.isSameSignIn(session) == true
-}
-
 @AndroidEntryPoint
 class DownloadService : Service() {
 
@@ -60,6 +57,9 @@ class DownloadService : Service() {
 
     @Inject
     lateinit var api: SapphoApi
+
+    @Inject
+    lateinit var kept: KeptDownloads
 
     // The app's client: adds the Authorization header (no token in the URL)
     // and refreshes an expired access token instead of failing with 401.
@@ -99,17 +99,23 @@ class DownloadService : Service() {
         private const val EXTRA_AUDIOBOOK_ID = "audiobook_id"
         private const val EXTRA_AUDIOBOOK_TITLE = "audiobook_title"
         private const val EXTRA_AUDIOBOOK_AUTHOR = "audiobook_author"
+        private const val EXTRA_ACCOUNT = "account"
 
         // Retries of a dropped connection, each resuming from the bytes on disk.
         private const val MAX_ATTEMPTS = 5
         private const val RETRY_BASE_DELAY_MS = 2_000L
 
-        fun startDownload(context: Context, audiobook: Audiobook) {
+        fun startDownload(context: Context, audiobook: Audiobook) =
+            startDownload(context, audiobook.id, audiobook.title, audiobook.author.orEmpty())
+
+        /** For the person with this account; for whoever is signed in when null. */
+        fun startDownload(context: Context, audiobookId: Int, title: String, author: String, account: String? = null) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START_DOWNLOAD
-                putExtra(EXTRA_AUDIOBOOK_ID, audiobook.id)
-                putExtra(EXTRA_AUDIOBOOK_TITLE, audiobook.title)
-                putExtra(EXTRA_AUDIOBOOK_AUTHOR, audiobook.author ?: "")
+                putExtra(EXTRA_AUDIOBOOK_ID, audiobookId)
+                putExtra(EXTRA_AUDIOBOOK_TITLE, title)
+                putExtra(EXTRA_AUDIOBOOK_AUTHOR, author)
+                putExtra(EXTRA_ACCOUNT, account)
             }
             context.startForegroundService(intent)
         }
@@ -143,7 +149,10 @@ class DownloadService : Service() {
                 val author = intent.getStringExtra(EXTRA_AUDIOBOOK_AUTHOR) ?: ""
                 // Always satisfy startForegroundService(), even for a bad id.
                 startForeground(NOTIFICATION_ID, createNotification(title, author, 0))
-                if (audiobookId != -1) enqueue(audiobookId, title, author)
+                if (audiobookId != -1) {
+                    val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: authRepository.getAccountKeySync()
+                    enqueue(DownloadRequest(audiobookId, title, author, account))
+                }
                 stopIfIdle()
             }
             ACTION_CANCEL_DOWNLOAD -> {
@@ -156,8 +165,8 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun enqueue(audiobookId: Int, title: String, author: String) {
-        val request = DownloadRequest(title, author, authRepository.currentSession())
+    private fun enqueue(request: DownloadRequest) {
+        val audiobookId = request.audiobookId
         synchronized(lock) {
             requests[audiobookId] = request
             val result = queue.enqueue(audiobookId)
@@ -178,7 +187,8 @@ class DownloadService : Service() {
     private fun pumpLocked() {
         if (worker?.isActive == true) return
         worker = serviceScope.launch {
-            // Signing out ends them all: what waits belongs to that person.
+            // Signing out ends them all: what waits belongs to that person, and
+            // may go on when they are back (see [drop]).
             val signOut = launch {
                 authRepository.isAuthenticated.collect { if (!it) cancelAll() }
             }
@@ -190,18 +200,20 @@ class DownloadService : Service() {
                 downloadManager.sweepOrphanedFiles()
             }
             while (true) {
-                val id = synchronized(lock) { queue.takeNext() } ?: break
+                val request = synchronized(lock) { queue.takeNext()?.let(requests::getValue) } ?: break
+                val id = request.audiobookId
                 val session = authRepository.currentSession()
-                val request = synchronized(lock) { requests[id] }
                 // Somebody else can have signed in before [signOut] saw it.
-                if (request?.isStillFrom(session) == true) {
+                if (session != null && request.account == session.account && !isSignInOver()) {
                     val job = serviceScope.launch {
-                        OneAccount.run(session) { runDownload(id, request.title, request.author, session) }
+                        OneAccount.run(session) { runDownload(request, session) }
                     }
                     synchronized(lock) { activeJob = job }
                     job.join()
+                } else if (request.account == null) {
+                    failState(id, "Not signed in")
                 } else {
-                    downloadManager.clearDownloadState(id)
+                    drop(request)
                 }
                 synchronized(lock) {
                     activeJob = null
@@ -248,15 +260,23 @@ class DownloadService : Service() {
         }
     }
 
+    /** Signed out. */
     private fun cancelAll() {
+        val waiting = synchronized(lock) { queue.clearWaiting().mapNotNull(requests::remove) }
+        waiting.forEach(::drop)
         synchronized(lock) {
-            queue.clearWaiting().forEach {
-                requests.remove(it)
-                downloadManager.clearDownloadState(it)
-            }
             activeCall?.cancel()
             activeJob?.cancel()
         }
+    }
+
+    /** Nobody is signed in any more, or only until the app is opened (see SapphoApp). */
+    private fun isSignInOver() = authRepository.currentSession() == null || authRepository.authError.value
+
+    /** Not done; kept for the same person when it is the sign-in that ended. */
+    private fun drop(request: DownloadRequest) {
+        if (isSignInOver()) kept.keep(request)
+        downloadManager.clearDownloadState(request.audiobookId)
     }
 
     // API 35+: a dataSync foreground service gets ~6 h per day. When the system
@@ -340,14 +360,16 @@ class DownloadService : Service() {
     }
 
     /** One book, start to finish. Never throws except for cancellation. */
-    private suspend fun runDownload(audiobookId: Int, title: String, author: String, session: Session?) {
+    private suspend fun runDownload(request: DownloadRequest, session: Session) {
+        val audiobookId = request.audiobookId
+        val title = request.title
+        val author = request.author
         updateNotification(title, author, 0)
         downloadManager.updateDownloadStateExternal(audiobookId, DownloadState(
             audiobookId = audiobookId, progress = 0f, isDownloading = true, isCompleted = false
         ))
         var finalFile: File? = null
         try {
-            if (session == null) throw IOException("Not signed in")
             val downloadsDir = downloadManager.downloadsDirForCurrentAccount()
                 ?: throw IOException("Not signed in")
             if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
@@ -388,14 +410,14 @@ class DownloadService : Service() {
             // User cancel or service teardown: remove partial data quietly.
             Log.d(TAG, "Download cancelled: book $audiobookId")
             finalFile?.let { deletePartial(it) }
-            downloadManager.clearDownloadState(audiobookId)
+            drop(request)
             throw e
         } catch (e: Exception) {
             val cancelled = synchronized(lock) { activeCall?.isCanceled() == true }
             finalFile?.let { deletePartial(it) }
-            if (cancelled) {
-                Log.d(TAG, "Download cancelled (call aborted): book $audiobookId")
-                downloadManager.clearDownloadState(audiobookId)
+            if (cancelled || isSignInOver()) {
+                Log.d(TAG, "Download cancelled (call aborted, or signed out): book $audiobookId")
+                drop(request)
             } else {
                 Log.e(TAG, "Download failed: book $audiobookId", e)
                 val errorMessage = when (e) {
