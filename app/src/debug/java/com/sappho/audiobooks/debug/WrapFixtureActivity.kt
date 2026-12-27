@@ -1,5 +1,6 @@
 package com.sappho.audiobooks.debug
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -22,6 +23,8 @@ import java.io.File
  */
 class WrapFixtureActivity : Activity() {
 
+    // Debug fixture only: the covers are written before the story opens, on purpose.
+    @SuppressLint("ThreadConstraint")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val name = intent.getStringExtra("fixture") ?: "full"

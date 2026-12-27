@@ -8,14 +8,18 @@ plugins {
 
 android {
     namespace = "com.sappho.audiobooks"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.sappho.audiobooks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 118
-        versionName = "0.9.100"
+        versionCode = 119
+        versionName = "0.9.101"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -95,12 +99,12 @@ kotlin {
 
 dependencies {
     // Core Android
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
 
     // Jetpack Compose
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -118,12 +122,15 @@ dependencies {
     // Hilt (Dependency Injection)
     implementation("com.google.dagger:hilt-android:2.60.1")
     ksp("com.google.dagger:hilt-android-compiler:2.60.1")
+    // Hilt 2.60.1 ships a metadata reader that stops at Kotlin 2.4; drop these
+    // three lines once Hilt reads 2.5 on its own.
+    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 
     // Retrofit (Networking)
     implementation("com.squareup.retrofit2:retrofit:3.0.0")
     implementation("com.squareup.retrofit2:converter-gson:3.0.0")
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:5.5.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:logging-interceptor:5.5.1")
 
     // Media3 (ExoPlayer)
     val media3Version = "1.11.1"
@@ -136,7 +143,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
 
     // Google Cast
-    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
+    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
 
     // In-App Updates
     implementation("com.google.android.play:app-update:2.1.0")
@@ -165,7 +172,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
     // Reorderable (Drag-and-drop for LazyColumn)
-    implementation("sh.calvin.reorderable:reorderable:3.0.0")
+    implementation("sh.calvin.reorderable:reorderable:3.1.0")
 
     // Testing
     testImplementation("junit:junit:4.13.2")
@@ -178,7 +185,7 @@ dependencies {
     testImplementation("androidx.arch.core:core-testing:2.2.0")
     testImplementation("app.cash.turbine:turbine:1.2.1")
     testImplementation("com.google.truth:truth:1.4.5")
-    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
     testImplementation("androidx.work:work-testing:2.12.0")
     testImplementation("androidx.navigation:navigation-testing:2.10.2")
     
@@ -190,6 +197,7 @@ dependencies {
     // Hilt testing
     testImplementation("com.google.dagger:hilt-android-testing:2.60.1")
     kspTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    kspTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     
     // Android Instrumentation Tests
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
@@ -200,6 +208,7 @@ dependencies {
     androidTestImplementation("androidx.test:rules:1.7.0")
     androidTestImplementation("com.google.dagger:hilt-android-testing:2.60.1")
     kspAndroidTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    kspAndroidTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
