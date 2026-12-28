@@ -18,8 +18,8 @@ android {
         applicationId = "com.sappho.audiobooks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 119
-        versionName = "0.9.101"
+        versionCode = 120
+        versionName = "0.9.102"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -120,9 +120,9 @@ dependencies {
     implementation("androidx.hilt:hilt-navigation-compose:1.4.0")
 
     // Hilt (Dependency Injection)
-    implementation("com.google.dagger:hilt-android:2.60.1")
-    ksp("com.google.dagger:hilt-android-compiler:2.60.1")
-    // Hilt 2.60.1 ships a metadata reader that stops at Kotlin 2.4; drop these
+    implementation("com.google.dagger:hilt-android:2.61")
+    ksp("com.google.dagger:hilt-android-compiler:2.61")
+    // Hilt 2.61 ships a metadata reader that stops at Kotlin 2.4; drop these
     // three lines once Hilt reads 2.5 on its own.
     ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 
@@ -176,10 +176,10 @@ dependencies {
 
     // Testing
     testImplementation("junit:junit:4.13.2")
-    testImplementation("io.mockk:mockk:1.14.11")
-    testImplementation("io.mockk:mockk-android:1.14.11")
+    testImplementation("io.mockk:mockk:1.14.13")
+    testImplementation("io.mockk:mockk-android:1.14.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.test.ext:junit-ktx:1.3.0")
     testImplementation("androidx.arch.core:core-testing:2.2.0")
@@ -195,8 +195,8 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-manifest")
     
     // Hilt testing
-    testImplementation("com.google.dagger:hilt-android-testing:2.60.1")
-    kspTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    testImplementation("com.google.dagger:hilt-android-testing:2.61")
+    kspTest("com.google.dagger:hilt-android-compiler:2.61")
     kspTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     
     // Android Instrumentation Tests
@@ -206,15 +206,15 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:rules:1.7.0")
-    androidTestImplementation("com.google.dagger:hilt-android-testing:2.60.1")
-    kspAndroidTest("com.google.dagger:hilt-android-compiler:2.60.1")
+    androidTestImplementation("com.google.dagger:hilt-android-testing:2.61")
+    kspAndroidTest("com.google.dagger:hilt-android-compiler:2.61")
     kspAndroidTest("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
 // Robolectric fetches its Android jars itself while the tests run, uncached and without a second
 // try, and that kept failing on GitHub. Gradle fetches them instead, and Robolectric runs offline from
-// that copy. The versions belong to the robolectric library (4.17) and the tests' sdks: 33 in
+// that copy. The versions belong to the robolectric library (4.18.1) and the tests' sdks: 33 in
 // robolectric.properties, 34 in one @Config. A missing one fails the tests by name.
 val robolectric33: Configuration by configurations.creating
 val robolectric34: Configuration by configurations.creating
