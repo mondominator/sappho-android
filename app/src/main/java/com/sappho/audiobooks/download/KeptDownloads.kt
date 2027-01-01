@@ -14,9 +14,10 @@ class DownloadRequest(val audiobookId: Int, val title: String, val author: Strin
 }
 
 /**
- * Downloads that were not done when the server refused the sign-in. They go on
- * when the same person signs in again, and end when somebody else does or when
- * that person signs out. Kept as long as the app runs, like the queue itself.
+ * Downloads that were not done when the server refused the sign-in, or when the
+ * system stopped them. They go on when the same person signs in again or opens
+ * the app, and end when somebody else signs in or when that person signs out.
+ * Kept as long as the app runs, like the queue itself.
  */
 @Singleton
 class KeptDownloads @Inject constructor(
@@ -38,6 +39,12 @@ class KeptDownloads @Inject constructor(
         if (request.account != null && !isForgetting) requests[request.audiobookId] = request
     }
 
+    /** It was asked for again. */
+    @Synchronized
+    fun started(audiobookId: Int) {
+        requests.remove(audiobookId)
+    }
+
     /** The person signs out. */
     @Synchronized
     fun forget() {
@@ -45,9 +52,18 @@ class KeptDownloads @Inject constructor(
         requests.clear()
     }
 
+    /** The app is on screen: only then may a download start. */
+    fun appOpened() {
+        authRepository.getAccountKeySync()?.let(::startAgain)
+    }
+
     private fun signedIn(account: String) {
+        synchronized(this) { isForgetting = false }
+        startAgain(account)
+    }
+
+    private fun startAgain(account: String) {
         val again = synchronized(this) {
-            isForgetting = false
             requests.values.filter { it.account == account }.sortedBy { it.askedAt }.also { requests.clear() }
         }
         for (request in again) {

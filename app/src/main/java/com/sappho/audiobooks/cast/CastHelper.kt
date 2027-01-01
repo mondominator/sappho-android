@@ -332,11 +332,6 @@ class CastHelper @Inject constructor(
         _availableRoutes.value = routes
     }
 
-    fun getAvailableRoutes(context: Context): List<MediaRouter.RouteInfo> {
-        updateAvailableRoutes(context)
-        return _availableRoutes.value
-    }
-
     fun selectRoute(context: Context, route: MediaRouter.RouteInfo) {
         try {
             android.util.Log.d("CastHelper", "selectRoute: === SELECTING CAST DEVICE ===")
@@ -401,57 +396,6 @@ class CastHelper @Inject constructor(
         } catch (e: Exception) {
             android.util.Log.e("CastHelper", "Error in performRouteSelection", e)
             android.widget.Toast.makeText(context, "Failed to connect: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /**
-     * Select a route by its ID - more reliable than passing route object
-     */
-    fun selectRouteById(context: Context, routeId: String) {
-        try {
-            val router = mediaRouter ?: MediaRouter.getInstance(context)
-
-            // Log all available routes for debugging
-            router.routes.forEach { r ->
-            }
-
-            val route = router.routes.find { it.id == routeId }
-
-            if (route != null) {
-                route.select()
-            } else {
-                android.util.Log.e("CastHelper", "selectRouteById: Route not found for id $routeId")
-                android.widget.Toast.makeText(context, "Device not found, please try again", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.e("CastHelper", "Error selecting route by id", e)
-            android.widget.Toast.makeText(context, "Failed to connect: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /**
-     * Get the MediaRouteSelector from CastContext for use with MediaRouteButton
-     */
-    fun getMediaRouteSelector(): androidx.mediarouter.media.MediaRouteSelector? {
-        return castContext?.mergedSelector
-    }
-
-    /**
-     * Setup a MediaRouteButton with the Cast SDK's selector
-     */
-    fun setupMediaRouteButton(button: androidx.mediarouter.app.MediaRouteButton, context: Context) {
-        try {
-            val selector = castContext?.mergedSelector
-            if (selector != null) {
-                button.routeSelector = selector
-            } else {
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.e("CastHelper", "Error setting up MediaRouteButton", e)
         }
     }
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,7 +22,9 @@ data class DownloadState(
     val isCompleted: Boolean,
     val error: String? = null,
     /** Waiting behind another download in the queue. */
-    val isQueued: Boolean = false
+    val isQueued: Boolean = false,
+    /** Interrupted; goes on when the server can be reached again. */
+    val isWaiting: Boolean = false
 )
 
 data class DownloadedBook(
@@ -35,7 +38,9 @@ data class DownloadedBook(
     /** ETag the server sent for /stream when this file was downloaded. */
     val etag: String? = null,
     /** Total size in bytes the server reported for /stream at download time. */
-    val serverFileSize: Long? = null
+    val serverFileSize: Long? = null,
+    /** When it was last started on this phone. */
+    val lastPlayedAt: Long? = null
 )
 
 data class PendingProgress(
@@ -174,7 +179,8 @@ class DownloadManager @Inject constructor(
                     chapters = jsonBook.chapters ?: emptyList(),
                     accountKey = jsonBook.accountKey,
                     etag = jsonBook.etag,
-                    serverFileSize = jsonBook.serverFileSize
+                    serverFileSize = jsonBook.serverFileSize,
+                    lastPlayedAt = jsonBook.lastPlayedAt
                 ))
             }
         } catch (e: Exception) {
@@ -191,7 +197,8 @@ class DownloadManager @Inject constructor(
         val chapters: List<com.sappho.audiobooks.domain.model.Chapter>? = emptyList(),
         val accountKey: String? = null,
         val etag: String? = null,
-        val serverFileSize: Long? = null
+        val serverFileSize: Long? = null,
+        val lastPlayedAt: Long? = null
     )
 
     private fun saveDownloadedBooks() {
@@ -211,14 +218,22 @@ class DownloadManager @Inject constructor(
                         chapters = book.chapters,
                         accountKey = book.accountKey,
                         etag = book.etag,
-                        serverFileSize = book.serverFileSize
+                        serverFileSize = book.serverFileSize,
+                        lastPlayedAt = book.lastPlayedAt
                     )
                 }
-                metadataFile.writeText(gson.toJson(jsonBooks))
+                replaceFile(metadataFile, gson.toJson(jsonBooks))
             } catch (e: Exception) {
                 Log.e(TAG, "Error saving downloaded books", e)
             }
         }
+    }
+
+    /** All or nothing: an app that is killed while writing leaves the old file, not half of a new one. */
+    private fun replaceFile(file: File, text: String) {
+        val new = File(file.parentFile, "${file.name}.tmp")
+        new.writeText(text)
+        if (!new.renameTo(file)) throw IOException("Could not replace ${file.name}")
     }
 
     /**
@@ -236,6 +251,33 @@ class DownloadManager @Inject constructor(
 
     fun getDownloadedBook(audiobookId: Int): DownloadedBook? {
         return _downloadedBooks.value.find { it.audiobook.id == audiobookId }
+    }
+
+    /** Remember that the book was started now, if it is downloaded. */
+    fun markPlayed(audiobookId: Int) {
+        val played = getDownloadedBook(audiobookId) ?: return
+        allDownloads.update { books ->
+            books.map { if (it.filePath == played.filePath) it.copy(lastPlayedAt = System.currentTimeMillis()) else it }
+        }
+        saveDownloadedBooks()
+        publishVisible()
+    }
+
+    /** The signed-in person's downloads that can be played, the last played one first. */
+    fun playableDownloads(): List<DownloadedBook> =
+        _downloadedBooks.value
+            .filter { File(it.filePath).exists() }
+            .sortedWith(compareByDescending<DownloadedBook> { it.lastPlayedAt ?: 0L }.thenByDescending { it.downloadedAt })
+
+    /**
+     * The download to go on with when the server can't say which book it is.
+     * Before [DownloadedBook.lastPlayedAt] was kept, a place in the book is the
+     * only sign that it was played.
+     */
+    fun lastPlayedDownload(): DownloadedBook? = playableDownloads().firstOrNull {
+        val position = it.audiobook.progress?.position ?: 0
+        val isFinished = it.audiobook.progress?.completed == 1 && position == 0
+        !isFinished && (it.lastPlayedAt != null || position > 0)
     }
 
     /**
@@ -307,6 +349,7 @@ class DownloadManager @Inject constructor(
     ) {
         val account = currentAccount()
         val downloadedBook = DownloadedBook(
+            lastPlayedAt = getDownloadedBook(audiobook.id)?.lastPlayedAt,
             audiobook = audiobook,
             filePath = filePath,
             fileSize = fileSize,
@@ -359,18 +402,19 @@ class DownloadManager @Inject constructor(
 
     /**
      * Delete files in the downloads tree that no metadata entry points at:
-     * leftovers from a crash mid-download, or a transfer whose metadata save
-     * failed. Partial `.part` files of an active download are kept (they are
-     * the resume point).
+     * leftovers from a crash, or a transfer whose metadata save failed. An
+     * interrupted download (`.part`) can go on for [PART_KEPT_MS].
      */
-    fun sweepOrphanedFiles(activePartFiles: Set<String> = emptySet()) {
+    fun sweepOrphanedFiles() {
         val root = File(context.filesDir, DOWNLOADS_ROOT)
         if (!root.exists()) return
         val tracked = allDownloads.value.map { File(it.filePath).absolutePath }.toSet()
+        val oldest = System.currentTimeMillis() - PART_KEPT_MS
         root.walkTopDown().filter { it.isFile }.forEach { file ->
-            val path = file.absolutePath
-            val keep = path in tracked || path in activePartFiles
-            if (!keep) {
+            // Its ETag is as old as the start of the download, and goes with it
+            val part = File(file.path.removeSuffix(".etag"))
+            val canGoOn = part.name.endsWith(".part") && part.lastModified() > oldest
+            if (!canGoOn && file.absolutePath !in tracked) {
                 Log.i(TAG, "Removing untracked download file ${file.name}")
                 file.delete()
             }
@@ -396,7 +440,7 @@ class DownloadManager @Inject constructor(
         synchronized(pendingProgressFileLock) {
             try {
                 val gson = com.google.gson.Gson()
-                pendingProgressFile.writeText(gson.toJson(allPending.value))
+                replaceFile(pendingProgressFile, gson.toJson(allPending.value))
             } catch (e: Exception) {
                 Log.e(TAG, "Error saving pending progress", e)
             }
@@ -567,5 +611,6 @@ class DownloadManager @Inject constructor(
 
     companion object {
         const val DOWNLOADS_ROOT = "audiobooks"
+        private const val PART_KEPT_MS = 7 * 24 * 60 * 60 * 1000L
     }
 }

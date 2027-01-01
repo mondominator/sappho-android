@@ -71,7 +71,11 @@ fun DownloadStatusBanner(
                 activeDownloads.firstOrNull()?.let { download ->
                     val progressPercent = (download.progress * 100).toInt()
                     Text(
-                        text = if (progressPercent > 0) "$progressPercent% complete" else "Starting download...",
+                        text = when {
+                            download.isWaiting -> "Waiting for connection"
+                            progressPercent > 0 -> "$progressPercent% complete"
+                            else -> "Starting download..."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = LegacyBluePale
                     )

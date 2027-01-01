@@ -474,11 +474,21 @@ class UploadService : Service() {
         return fileName
     }
 
-    private fun cancelCurrentUpload() {
+    // API 35+: a dataSync foreground service gets ~6 h per day. When the system
+    // says time is up we must stop, or the app is killed.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground time limit reached; stopping the upload")
+        val message = "Upload stopped by the system. Try again later."
+        cancelCurrentUpload(message)
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID + 1, createCompletedNotification(false, message))
+    }
+
+    private fun cancelCurrentUpload(message: String = "Upload cancelled") {
         uploadJob?.cancel()
         _uploadState.value = UploadServiceState(
             status = UploadStatus.ERROR,
-            message = "Upload cancelled"
+            message = message
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

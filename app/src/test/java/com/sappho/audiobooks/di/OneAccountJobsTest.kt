@@ -2,6 +2,7 @@ package com.sappho.audiobooks.di
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -151,6 +152,8 @@ class OneAccountJobsTest {
 
     // Files that are uploaded one after another
 
+    private lateinit var uploads: UploadService
+
     private fun upload(files: Int) {
         val uris = (1..files).map { number ->
             Uri.parse("content://files/$number").also {
@@ -158,6 +161,7 @@ class OneAccountJobsTest {
             }
         }
         val service = Robolectric.buildService(UploadService::class.java).get()
+        uploads = service
         service.api = api
         inject(service, "authRepository", auth)
         service.onStartCommand(
@@ -200,6 +204,19 @@ class OneAccountJobsTest {
         signIn(null)
         waitUntil { uploadStatus() == UploadStatus.ERROR }
         assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - before)).isLessThan(8)
+        assertThat(asked).containsExactly("POST /api/upload mine")
+    }
+
+    @Test
+    fun `an upload ends when the system's time for it is up`() {
+        answer = { MockResponse().setBody("{}").setHeadersDelay(5, TimeUnit.SECONDS) }
+        upload(2)
+        waitUntil { asked.size == 1 }
+        uploads.onTimeout(1, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        assertThat(uploadStatus()).isEqualTo(UploadStatus.ERROR)
+        assertThat(UploadService.uploadState.value.message).contains("stopped by the system")
+        assertThat(shadowOf(uploads).isStoppedBySelf).isTrue()
+        idle(seconds = 6)
         assertThat(asked).containsExactly("POST /api/upload mine")
     }
 

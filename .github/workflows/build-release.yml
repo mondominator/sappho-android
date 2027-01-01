@@ -144,7 +144,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y ruby ruby-dev build-essential
-        sudo gem install fastlane
+        sudo gem install fastlane -v 2.243.1
 
     - name: Decode Play Store Key
       env:
@@ -182,12 +182,6 @@ jobs:
           exit 1
         fi
 
-    - name: Download Debug APK
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-      with:
-        name: sappho-debug-apk
-        path: ./apk/debug
-
     - name: Download Release APK
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
       with:
@@ -203,7 +197,6 @@ jobs:
     - name: Rename artifacts
       run: |
         TAG="${GITHUB_REF_NAME}"
-        mv ./apk/debug/*.apk ./apk/sappho-debug-${TAG}.apk
         mv ./apk/release/*.apk ./apk/sappho-release-${TAG}.apk
         mv ./aab/release/*.aab ./aab/sappho-release-${TAG}.aab
 
@@ -214,7 +207,6 @@ jobs:
         tag_name: ${{ github.ref_name }}
         generate_release_notes: true
         files: |
-          ./apk/sappho-debug-*.apk
           ./apk/sappho-release-*.apk
           ./aab/sappho-release-*.aab
         draft: false

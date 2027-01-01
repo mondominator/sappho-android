@@ -24,6 +24,7 @@ import com.sappho.audiobooks.download.DownloadResume
 import com.sappho.audiobooks.download.DownloadState
 import com.sappho.audiobooks.download.KeptDownloads
 import com.sappho.audiobooks.presentation.MainActivity
+import com.sappho.audiobooks.util.NetworkMonitor
 import com.sappho.audiobooks.util.RemoteErrors
 import com.sappho.audiobooks.util.parseApiErrorCode
 import dagger.hilt.android.AndroidEntryPoint
@@ -36,8 +37,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -60,6 +64,9 @@ class DownloadService : Service() {
 
     @Inject
     lateinit var kept: KeptDownloads
+
+    @Inject
+    lateinit var networkMonitor: NetworkMonitor
 
     // The app's client: adds the Authorization header (no token in the URL)
     // and refreshes an expired access token instead of failing with 401.
@@ -87,6 +94,12 @@ class DownloadService : Service() {
     private var activeCall: okhttp3.Call? = null
     private var lastStartId = 0
     private var swept = false
+    /** The system ends the downloads, not the person: they go on later. */
+    @Volatile
+    private var isStoppedBySystem = false
+
+    // Overridable in tests
+    internal var retryBaseDelayMs = 2_000L
 
     companion object {
         private const val TAG = "DownloadService"
@@ -103,7 +116,9 @@ class DownloadService : Service() {
 
         // Retries of a dropped connection, each resuming from the bytes on disk.
         private const val MAX_ATTEMPTS = 5
-        private const val RETRY_BASE_DELAY_MS = 2_000L
+        // Then it waits for a network, but not for ever: the phone can have one
+        // while the server is away, and one without internet can reach a server at home.
+        private const val RETRY_WAIT_MS = 60_000L
 
         fun startDownload(context: Context, audiobook: Audiobook) =
             startDownload(context, audiobook.id, audiobook.title, audiobook.author.orEmpty())
@@ -167,6 +182,7 @@ class DownloadService : Service() {
 
     private fun enqueue(request: DownloadRequest) {
         val audiobookId = request.audiobookId
+        kept.started(audiobookId)
         synchronized(lock) {
             requests[audiobookId] = request
             val result = queue.enqueue(audiobookId)
@@ -200,7 +216,12 @@ class DownloadService : Service() {
                 downloadManager.sweepOrphanedFiles()
             }
             while (true) {
-                val request = synchronized(lock) { queue.takeNext()?.let(requests::getValue) } ?: break
+                val request = synchronized(lock) {
+                    val next = queue.takeNext()?.let(requests::getValue)
+                    // What is asked for from now on needs a new worker
+                    if (next == null) worker = null
+                    next
+                } ?: break
                 val id = request.audiobookId
                 val session = authRepository.currentSession()
                 // Somebody else can have signed in before [signOut] saw it.
@@ -260,7 +281,7 @@ class DownloadService : Service() {
         }
     }
 
-    /** Signed out. */
+    /** Signed out, or out of time. */
     private fun cancelAll() {
         val waiting = synchronized(lock) { queue.clearWaiting().mapNotNull(requests::remove) }
         waiting.forEach(::drop)
@@ -273,22 +294,22 @@ class DownloadService : Service() {
     /** Nobody is signed in any more, or only until the app is opened (see SapphoApp). */
     private fun isSignInOver() = authRepository.currentSession() == null || authRepository.authError.value
 
-    /** Not done; kept for the same person when it is the sign-in that ended. */
+    /** Not done; kept for the same person when it is the sign-in or the system that ended it. */
     private fun drop(request: DownloadRequest) {
-        if (isSignInOver()) kept.keep(request)
-        downloadManager.clearDownloadState(request.audiobookId)
+        if (isStoppedBySystem || isSignInOver()) kept.keep(request)
+        if (isStoppedBySystem) {
+            failState(request.audiobookId, "Paused by the system. Continues when you open the app.")
+        } else {
+            downloadManager.clearDownloadState(request.audiobookId)
+        }
     }
 
     // API 35+: a dataSync foreground service gets ~6 h per day. When the system
     // says time is up we must stop, or the app is killed.
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Foreground time limit reached; stopping downloads")
-        val waiting = synchronized(lock) { queue.clearWaiting() }
-        waiting.forEach { failState(it, "Download paused by the system. Try again later.") }
-        synchronized(lock) {
-            activeCall?.cancel()
-            activeJob?.cancel()
-        }
+        isStoppedBySystem = true
+        cancelAll()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -306,7 +327,7 @@ class DownloadService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun createNotification(title: String, author: String, progress: Int): Notification {
+    private fun createNotification(title: String, author: String, progress: Int, isWaiting: Boolean = false): Notification {
         val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -325,6 +346,7 @@ class DownloadService : Service() {
 
         val queued = synchronized(lock) { queue.waitingIds().size }
         val status = when {
+            isWaiting -> "Waiting for connection"
             progress >= 100 -> "Completing..."
             queued > 0 -> "$progress% \u00b7 $queued more queued"
             else -> "$progress%"
@@ -380,10 +402,18 @@ class DownloadService : Service() {
 
             // Book details first: without them the file can't be registered,
             // so fail before spending the bandwidth.
-            val audiobook = api.getAudiobook(audiobookId).body()
-                ?: throw IOException("Couldn't load book details")
+            val audiobook = untilThrough(request, session) {
+                val response = online { api.getAudiobook(audiobookId) }
+                response.body() ?: throw failure(response.code(), "Couldn't load book details")
+            }
 
-            val (etag, totalBytes) = transferWithResume(session, audiobookId, target, title, author)
+            val (etag, totalBytes) = untilThrough(request, session) {
+                transferOnce(session, audiobookId, partFileFor(target), etagFileFor(target), title, author)
+            }
+            if (!partFileFor(target).renameTo(target)) {
+                throw IOException("Couldn't move downloaded file into place")
+            }
+            etagFileFor(target).delete()
 
             val chapters = try {
                 val chaptersResponse = api.getChapters(audiobookId)
@@ -407,14 +437,15 @@ class DownloadService : Service() {
             Log.d(TAG, "Download complete: book $audiobookId")
             notifyDone(title, true)
         } catch (e: CancellationException) {
-            // User cancel or service teardown: remove partial data quietly.
             Log.d(TAG, "Download cancelled: book $audiobookId")
-            finalFile?.let { deletePartial(it) }
+            if (!isStoppedBySystem) finalFile?.let { deletePartial(it) }
             drop(request)
             throw e
         } catch (e: Exception) {
             val cancelled = synchronized(lock) { activeCall?.isCanceled() == true }
-            finalFile?.let { deletePartial(it) }
+            // After a server error the next try goes on from here
+            val canGoOn = isStoppedBySystem || (!cancelled && e is ServerErrorException)
+            if (!canGoOn) finalFile?.let { deletePartial(it) }
             if (cancelled || isSignInOver()) {
                 Log.d(TAG, "Download cancelled (call aborted, or signed out): book $audiobookId")
                 drop(request)
@@ -434,44 +465,63 @@ class DownloadService : Service() {
     }
 
     /**
-     * Download into `<file>.part`, resuming with a Range request after a
-     * dropped connection, then rename onto [target]. Returns the server's ETag
-     * and total size for later change detection.
+     * Repeats [step] until it is through. A dropped connection is tried again a
+     * few times in a row, then once there is a network again or a minute later.
+     * The service stays in the foreground meanwhile: from the background the
+     * system wouldn't let it start again.
      */
-    private suspend fun transferWithResume(
-        session: Session,
-        audiobookId: Int,
-        target: File,
-        title: String,
-        author: String
-    ): Pair<String?, Long?> {
-        val part = partFileFor(target)
-        val etagFile = etagFileFor(target)
+    private suspend fun <T> untilThrough(request: DownloadRequest, session: Session, step: suspend () -> T): T {
         var attempt = 0
         while (true) {
             attempt++
             currentCoroutineContext().ensureActive()
             try {
-                val result = transferOnce(session, audiobookId, part, etagFile, title, author)
-                if (part.exists() && !part.renameTo(target)) {
-                    throw IOException("Couldn't move downloaded file into place")
-                }
-                etagFile.delete()
-                return result
+                return step()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
                 val cancelled = synchronized(lock) { activeCall?.isCanceled() == true }
-                if (cancelled || attempt >= MAX_ATTEMPTS || e is NonRetryableDownloadException) throw e
-                val wait = RETRY_BASE_DELAY_MS * (1L shl (attempt - 1))
-                Log.w(TAG, "Transfer interrupted (attempt $attempt), resuming in ${wait}ms", e)
-                delay(wait)
+                val isOver = isSignInOver() || authRepository.currentSession()?.isSameSignIn(session) != true
+                if (cancelled || isOver || e is NonRetryableDownloadException) throw e
+                if (attempt < MAX_ATTEMPTS) {
+                    val wait = retryBaseDelayMs * (1L shl (attempt - 1))
+                    Log.w(TAG, "Download interrupted (attempt $attempt), going on in ${wait}ms", e)
+                    delay(wait)
+                } else {
+                    if (e !is ConnectionLostException) throw e
+                    waitForNetwork(request)
+                    attempt = 0
+                }
             }
         }
     }
 
-    private class NonRetryableDownloadException(message: String) : IOException(message)
+    private suspend fun waitForNetwork(request: DownloadRequest) {
+        val id = request.audiobookId
+        val before = downloadManager.downloadStates.value[id] ?: DownloadState(id, 0f, isDownloading = true, isCompleted = false)
+        downloadManager.updateDownloadStateExternal(id, before.copy(isWaiting = true))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, createNotification(request.title, request.author, (before.progress * 100).toInt(), isWaiting = true))
+        withTimeoutOrNull(RETRY_WAIT_MS) { networkMonitor.isOnline.dropWhile { it }.first { it } }
+    }
 
+    private class NonRetryableDownloadException(message: String) : IOException(message)
+    private class ServerErrorException(message: String) : IOException(message)
+    private class ConnectionLostException(cause: IOException) : IOException(cause.message, cause)
+
+    /** What fails in [block] is the connection, unlike a full disk. */
+    private inline fun <T> online(block: () -> T): T =
+        try { block() } catch (e: IOException) { throw ConnectionLostException(e) }
+
+    private fun failure(httpCode: Int, message: String) =
+        if (httpCode >= 500 || httpCode == 408 || httpCode == 429) ServerErrorException(message)
+        else NonRetryableDownloadException(message)
+
+    /**
+     * Download into [part], going on after the bytes that are there already, if
+     * they are of the file the server has now. Returns the server's ETag and
+     * total size for later change detection.
+     */
     private suspend fun transferOnce(
         session: Session,
         audiobookId: Int,
@@ -480,8 +530,10 @@ class DownloadService : Service() {
         title: String,
         author: String
     ): Pair<String?, Long?> {
-        val existing = if (part.exists()) part.length() else 0L
         val savedEtag = if (etagFile.exists()) etagFile.readText().trim().ifEmpty { null } else null
+        // Without it nobody can tell which version of the file the bytes are of
+        if (savedEtag == null) part.delete()
+        val existing = part.length()
 
         val requestBuilder = Request.Builder()
             .url("${session.serverUrl}/api/audiobooks/$audiobookId/stream")
@@ -490,29 +542,35 @@ class DownloadService : Service() {
 
         val call = downloadClient.newCall(requestBuilder.build())
         synchronized(lock) { activeCall = call }
-        call.execute().use { response ->
+        online { call.execute() }.use { response ->
             val body = response.body
             val outcome = DownloadResume.interpret(
                 response.code, response.header("Content-Range"), body?.contentLength() ?: -1, existing
             )
-            val etag = response.header("ETag") ?: savedEtag
+            val etag = response.header("ETag")
+            val isOtherFile = outcome is DownloadResume.Outcome.Append && etag != savedEtag
+            if (isOtherFile || (outcome is DownloadResume.Outcome.Restart && response.code == 416)) {
+                part.delete()
+                throw IOException("The file changed on the server")
+            }
             val (append, total) = when (outcome) {
                 is DownloadResume.Outcome.Append -> true to outcome.totalBytes
                 is DownloadResume.Outcome.Restart -> false to outcome.totalBytes
-                is DownloadResume.Outcome.AlreadyComplete -> return etag to outcome.totalBytes
+                is DownloadResume.Outcome.AlreadyComplete -> return savedEtag to outcome.totalBytes
                 is DownloadResume.Outcome.Fail -> {
                     // Linked-server books fail with a REMOTE_* code; say why in words.
                     val message = RemoteErrors.messageFor(
                         parseApiErrorCode(response.peekBody(ERROR_BODY_PEEK_BYTES).string())
                     ) ?: "Download failed: ${response.code}"
-                    if (response.code == 401 || response.code == 403 || response.code == 404) {
-                        throw NonRetryableDownloadException(message)
-                    }
-                    throw IOException(message)
+                    throw failure(response.code, message)
                 }
             }
             if (body == null) throw IOException("Empty response body")
-            etag?.let { etagFile.writeText(it) }
+            // The sign-in page of a public network, not a book
+            if (body.contentType()?.type == "text") throw ConnectionLostException(IOException("Not an audio file"))
+            // The bytes of the old file must be gone before the new ETag is there
+            if (!append) part.delete()
+            etagFile.writeText(etag.orEmpty())
 
             val totalBytes = total ?: body.contentLength().takeIf { it > 0 }
             val remaining = (totalBytes ?: 0L) - (if (append) existing else 0L)
@@ -530,7 +588,7 @@ class DownloadService : Service() {
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
-                        val n = input.read(buffer)
+                        val n = online { input.read(buffer) }
                         if (n == -1) break
                         out.write(buffer, 0, n)
                         written += n
@@ -552,7 +610,7 @@ class DownloadService : Service() {
             }
             if (totalBytes != null && written != totalBytes) {
                 // Connection closed early without an exception: resume.
-                throw IOException("Incomplete download ($written of $totalBytes bytes)")
+                throw ConnectionLostException(IOException("Incomplete download ($written of $totalBytes bytes)"))
             }
             return etag to (totalBytes ?: written)
         }
@@ -590,6 +648,8 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
+        // Nothing is left to do here, unless the system doesn't let it finish
+        isStoppedBySystem = true
         synchronized(lock) { activeCall?.cancel() }
         // Cancel the whole scope, not just the active job — otherwise coroutines
         // launched here outlive the service.
