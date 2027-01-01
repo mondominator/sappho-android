@@ -254,11 +254,14 @@ class AuthRepository @Inject constructor(
 
     // Playback speed preference (global setting)
     fun savePlaybackSpeed(speed: Float) {
-        plainPrefs.edit().putFloat(KEY_PLAYBACK_SPEED, speed).apply()
+        plainPrefs.edit().putFloat(KEY_PLAYBACK_SPEED, speed).putBoolean(KEY_PLAYBACK_SPEED_CHOSEN, true).apply()
     }
 
-    fun getPlaybackSpeed(): Float {
-        return plainPrefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f)
+    /** Null when none was chosen in the player. */
+    fun getPlaybackSpeed(): Float? {
+        val speed = plainPrefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f)
+        // Earlier versions stored 1.0 without anybody choosing it
+        return speed.takeIf { it != 1.0f || plainPrefs.getBoolean(KEY_PLAYBACK_SPEED_CHOSEN, false) }
     }
 
     /**
@@ -367,5 +370,6 @@ class AuthRepository @Inject constructor(
         private const val KEY_DISPLAY_NAME = "cached_display_name"
         private const val KEY_AVATAR = "cached_avatar"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
+        private const val KEY_PLAYBACK_SPEED_CHOSEN = "playback_speed_chosen"
     }
 }

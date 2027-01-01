@@ -2,6 +2,8 @@ package com.sappho.audiobooks.data.repository
 
 import android.content.Context
 import android.util.Log
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
 import com.sappho.audiobooks.data.remote.LogoutRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.download.DownloadManager
@@ -10,8 +12,12 @@ import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.service.CoverArtProvider
 import com.sappho.audiobooks.service.PlaybackController
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.PendingProgressReplayer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,7 +40,8 @@ class SessionTeardown @Inject constructor(
     private val playerState: PlayerState,
     private val playbackController: PlaybackController,
     private val phoneNotifications: PhoneNotifications,
-    private val keptDownloads: KeptDownloads
+    private val keptDownloads: KeptDownloads,
+    private val pendingProgressReplayer: PendingProgressReplayer
 ) {
 
     /** User-initiated logout. */
@@ -51,7 +58,18 @@ class SessionTeardown @Inject constructor(
             Log.w(TAG, "Stopping playback at logout failed", e)
         }
 
-        // 2. Revoke server-side: the access token and the refresh-token family.
+        // 2. What waited for a connection is gone after this: one more try.
+        try {
+            if (pendingProgressReplayer.hasWaiting()) {
+                withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { pendingProgressReplayer.replayAll() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Sending the waiting progress at logout failed", e)
+        }
+
+        // 3. Revoke server-side: the access token and the refresh-token family.
         //    Best effort — logging out offline must still work locally.
         val refreshToken = authRepository.getRefreshTokenSync()
         try {
@@ -62,7 +80,7 @@ class SessionTeardown @Inject constructor(
             Log.w(TAG, "Server logout failed (continuing local logout)", e)
         }
 
-        // 3. Clear everything tied to this session.
+        // 4. Clear everything tied to this session.
         downloadManager.clearPendingProgressForAccount(account)
         keptDownloads.forget()
         clearLocalSession()
@@ -86,6 +104,7 @@ class SessionTeardown @Inject constructor(
         clearLocalSession()
     }
 
+    @OptIn(ExperimentalCoilApi::class)
     private fun clearLocalSession() {
         playerState.deactivate()
         playerState.updateAudiobook(null)
@@ -96,6 +115,10 @@ class SessionTeardown @Inject constructor(
         phoneNotifications.signedOut()
         // Re-scope visible downloads / queue: nothing is visible while logged out.
         downloadManager.onAccountChanged()
+        // The covers on the screens. Nobody waits for the files to be deleted.
+        val covers = context.imageLoader
+        covers.memoryCache?.clear()
+        CoroutineScope(Dispatchers.IO).launch { covers.diskCache?.clear() }
     }
 
     companion object {

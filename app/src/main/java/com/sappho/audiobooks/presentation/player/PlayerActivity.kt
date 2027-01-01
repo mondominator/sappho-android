@@ -374,31 +374,16 @@ fun PlayerScreen(
                     )
                 }
 
-                // Playback error dialog — surfaced from AudioPlaybackService via
-                // PlayerState so the user can acknowledge the failure.
+                // Surfaced from AudioPlaybackService via PlayerState so the user
+                // can acknowledge the failure.
                 playbackError?.let { error ->
-                    AlertDialog(
-                        onDismissRequest = { playerState?.clearPlaybackError() },
-                        title = {
-                            Text(
-                                "Playback Error",
-                                color = Color.White,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                            )
+                    PlaybackErrorDialog(
+                        message = error,
+                        onRetry = {
+                            playerState?.clearPlaybackError()
+                            viewModel.togglePlayPauseWithGuard(audiobookId)
                         },
-                        text = {
-                            Text(
-                                error,
-                                color = SapphoIconDefault
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { playerState?.clearPlaybackError() }) {
-                                Text("OK", color = SapphoInfo)
-                            }
-                        },
-                        containerColor = SapphoSurfaceLight,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                        onDismiss = { playerState?.clearPlaybackError() }
                     )
                 }
             }
@@ -1391,4 +1376,27 @@ private fun formatSessionSeconds(totalSeconds: Int): String {
     val s = totalSeconds % 60
     return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
     else String.format("%d:%02d", m, s)
+}
+
+@Composable
+internal fun PlaybackErrorDialog(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Playback Error",
+                color = Color.White,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+        },
+        text = { Text(message, color = SapphoIconDefault) },
+        confirmButton = {
+            TextButton(onClick = onRetry) { Text("Retry", color = SapphoInfo) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("OK", color = SapphoInfo) }
+        },
+        containerColor = SapphoSurfaceLight,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    )
 }

@@ -97,6 +97,4 @@ class ChromecastTarget(
     }
 
     fun isCasting(): Boolean = castHelper.isCasting()
-
-    fun getCurrentPositionMs(): Long = castHelper.getCurrentPosition()
 }

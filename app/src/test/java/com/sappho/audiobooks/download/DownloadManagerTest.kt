@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class DownloadManagerTest {
 
@@ -295,18 +296,67 @@ class DownloadManagerTest {
     }
 
     @Test
-    fun `orphan sweep removes untracked and partial files but keeps tracked ones`() {
+    fun `orphan sweep removes untracked files and old partial ones`() {
         val root = File(tmp.root, "audiobooks/abc").apply { mkdirs() }
-        val tracked = File(root, "audiobook_1.m4b").apply { writeText("x") }
-        val orphan = File(root, "audiobook_2.m4b").apply { writeText("x") }
-        val part = File(root, "audiobook_3.m4b.part").apply { writeText("x") }
+        val weeksAgo = System.currentTimeMillis() - 14 * 24 * 60 * 60 * 1000L
+        fun file(name: String) = File(root, name).apply { writeText("x") }
+        val tracked = file("audiobook_1.m4b").apply { setLastModified(weeksAgo) }
+        file("audiobook_2.m4b")
+        file("audiobook_3.m4b.part")
+        file("audiobook_3.m4b.part.etag").setLastModified(weeksAgo)
+        file("audiobook_4.m4b.part").setLastModified(weeksAgo)
+        file("audiobook_4.m4b.part.etag").setLastModified(weeksAgo)
         downloadManager.saveDownloadedBook(createSampleAudiobook(1), tracked.absolutePath, 1, emptyList())
 
         downloadManager.sweepOrphanedFiles()
 
-        assertThat(tracked.exists()).isTrue()
-        assertThat(orphan.exists()).isFalse()
-        assertThat(part.exists()).isFalse()
+        assertThat(root.list()).asList()
+            .containsExactly("audiobook_1.m4b", "audiobook_3.m4b.part", "audiobook_3.m4b.part.etag")
+    }
+
+    @Test
+    fun `the lists on disk are replaced, never written over`() {
+        val file = tmp.newFile("b.m4b")
+        for (name in listOf("downloads_metadata.json", "pending_progress.json")) {
+            val onDisk = File(tmp.root, name).apply { writeText("[]") }
+            // Stays with the old file when a new one takes its place
+            val old = File(tmp.root, "$name.old")
+            Files.createLink(old.toPath(), onDisk.toPath())
+
+            downloadManager.saveDownloadedBook(createSampleAudiobook(5), file.absolutePath, 1, emptyList())
+            downloadManager.saveOfflineProgress(5, 100)
+
+            assertThat(old.readText()).isEqualTo("[]")
+            assertThat(onDisk.readText()).contains("position")
+        }
+    }
+
+    @Test
+    fun `the download played last comes first, for each account its own`() {
+        fun download(id: Int, position: Int = 0, completed: Int = 0) = downloadManager.saveDownloadedBook(
+            createSampleAudiobook(id).copy(progress = Progress(position = position, completed = completed)),
+            tmp.newFile("$account-$id.m4b".replace('/', '_')).absolutePath, 1, emptyList()
+        )
+        download(1)
+        download(2)
+        assertThat(downloadManager.lastPlayedDownload()).isNull() // nobody has listened yet
+        download(3, position = 50) // listened to before this was remembered
+        assertThat(downloadManager.lastPlayedDownload()!!.audiobook.id).isEqualTo(3)
+
+        downloadManager.markPlayed(2)
+        Thread.sleep(5)
+        downloadManager.markPlayed(1)
+        val reopened = newManager()
+        assertThat(reopened.lastPlayedDownload()!!.audiobook.id).isEqualTo(1)
+        assertThat(reopened.playableDownloads().map { it.audiobook.id }).containsExactly(1, 2, 3).inOrder()
+
+        downloadManager.saveOfflineFinished(1)
+        assertThat(downloadManager.lastPlayedDownload()!!.audiobook.id).isEqualTo(2)
+
+        account = "https://server-b#1"
+        downloadManager.onAccountChanged()
+        assertThat(downloadManager.playableDownloads()).isEmpty()
+        assertThat(downloadManager.lastPlayedDownload()).isNull()
     }
 
     @Test

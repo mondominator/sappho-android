@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sappho.audiobooks.data.update.InAppUpdateManager
 import com.sappho.audiobooks.data.update.UpdateState
+import com.sappho.audiobooks.download.KeptDownloads
 import com.sappho.audiobooks.notifications.PhoneNotifications
 import com.sappho.audiobooks.presentation.components.UpdateAvailableDialog
 import com.sappho.audiobooks.presentation.components.UpdateDownloadingDialog
@@ -45,6 +46,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var phoneNotifications: PhoneNotifications
 
+    @Inject
+    lateinit var keptDownloads: KeptDownloads
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         phoneNotifications.opened(intent)
@@ -53,6 +57,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         phoneNotifications.appOpened()
+        keptDownloads.appOpened()
     }
 
     override fun onResume() {

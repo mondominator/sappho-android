@@ -430,15 +430,16 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `getPlaybackSpeed returns default 1_0 when not set`() {
+    fun `getPlaybackSpeed returns null until a speed was chosen, and 1_0 is a choice`() {
         // Given
         every { plainPrefs.getFloat("playback_speed", 1.0f) } returns 1.0f
 
-        // When
-        val result = repository.getPlaybackSpeed()
+        assertThat(repository.getPlaybackSpeed()).isNull()
 
-        // Then
-        assertThat(result).isEqualTo(1.0f)
+        repository.savePlaybackSpeed(1.0f)
+        verify { plainEditor.putBoolean("playback_speed_chosen", true) }
+        every { plainPrefs.getBoolean("playback_speed_chosen", false) } returns true
+        assertThat(repository.getPlaybackSpeed()).isEqualTo(1.0f)
     }
 
     @Test

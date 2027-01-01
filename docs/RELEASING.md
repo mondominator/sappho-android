@@ -7,7 +7,7 @@
 | Pull request | `build`: unit tests, lint, debug APK; signed release APK/AAB for same-repo branches |
 | Merge (push) to `main` | `build`, then **`deploy-play`** uploads that build's AAB to the **Play internal track** (`fastlane internal`). `deploy-play` has `needs: build`, so a failing test or lint run never ships. |
 | Manual run (`workflow_dispatch`) on `main` | Same as a push to `main` (rebuild + internal deploy). No tag, no GitHub Release. |
-| Push of tag `vX.Y.Z` | `build`, then **`release`**: creates a GitHub Release with the APKs/AAB. The job fails if the tag isn't exactly `v` + `versionName`. |
+| Push of tag `vX.Y.Z` | `build`, then **`release`**: creates a GitHub Release with the release APK and AAB. The job fails if the tag isn't exactly `v` + `versionName`. |
 
 Promotion beyond internal testing is manual: Play Console, or `fastlane closed` /
 `fastlane production` (see `fastlane/Fastfile`).

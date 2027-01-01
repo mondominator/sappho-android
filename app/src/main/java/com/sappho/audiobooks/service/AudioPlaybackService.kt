@@ -43,11 +43,13 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.domain.model.Progress
+import com.sappho.audiobooks.download.DownloadedBook
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.presentation.theme.Timing
 import com.sappho.audiobooks.sync.PendingProgressReplayer
 import com.sappho.audiobooks.sync.ProgressPolicy
 import com.sappho.audiobooks.sync.SavedPlace
+import retrofit2.Response
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -58,6 +60,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,10 +142,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     private var previousChapterIndex: Int = -1
     private var sleepAtEndOfChapter: Boolean = false
 
-    // Track whether current playback is from a local/downloaded file (true offline support)
-    // vs streaming from server (transient API errors should not create pending sync items)
-    private var isPlayingLocalFile: Boolean = false
-
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "audiobook_playback"
@@ -150,6 +149,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         private const val RECENT_ID = "__RECENT__"
         private const val ALL_BOOKS_ID = "__ALL_BOOKS__"
         private const val CONTINUE_LISTENING_ID = "__CONTINUE_LISTENING__"
+        private const val DOWNLOADS_ID = "__DOWNLOADS__"
         private const val CHAPTERS_PREFIX = "__CHAPTERS__"
 
         // Minimum time (in seconds) before first progress sync
@@ -163,6 +163,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         // it may have been listened to on another device.
         private const val STALE_PLACE_MS = 30_000L
         private const val PLACE_CHECK_TIMEOUT_MS = 3_000L
+
+        // A car or headset waits this long for the server, and shorter when
+        // there is a download to go on with.
+        private const val SERVER_TIMEOUT_MS = 10_000L
+        private const val RESUME_TIMEOUT_MS = 5_000L
 
         // Custom command actions
         const val ACTION_SKIP_FORWARD = "com.sappho.audiobooks.SKIP_FORWARD"
@@ -260,13 +265,14 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             }
         }
 
-        override fun seekBack() {
-            if (castManager.isCasting()) playbackController.skipBackward() else super.seekBack()
-        }
+        // Not the player's own: that one keeps the lengths it was built with.
+        override fun seekBack() = playbackController.skipBackward()
 
-        override fun seekForward() {
-            if (castManager.isCasting()) playbackController.skipForward() else super.seekForward()
-        }
+        override fun seekForward() = playbackController.skipForward()
+
+        override fun getSeekBackIncrement() = userPreferences.skipBackwardSeconds.value * 1000L
+
+        override fun getSeekForwardIncrement() = userPreferences.skipForwardSeconds.value * 1000L
 
         override fun seekToPrevious() {
             // Instead of going to previous track, seek back 15 seconds
@@ -309,6 +315,10 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             castManager.isPlaying.drop(1).collect {
                 if ((player?.mediaItemCount ?: 0) > 0) updateNotification()
             }
+        }
+        serviceScope.launch {
+            merge(userPreferences.skipBackwardSeconds.drop(1), userPreferences.skipForwardSeconds.drop(1))
+                .collect { mediaLibrarySession?.setCustomLayout(sessionButtons()) }
         }
     }
 
@@ -362,8 +372,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     }
 
     private fun initializePlayer() {
-        val skipBackMs = userPreferences.skipBackwardSeconds.value * 1000L
-        val skipForwardMs = userPreferences.skipForwardSeconds.value * 1000L
         val bufferSizeMs = userPreferences.bufferSizeSeconds.value * 1000
 
         // Configure buffer based on user preferences
@@ -386,8 +394,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             .build()
 
         player = ExoPlayer.Builder(this)
-            .setSeekBackIncrementMs(skipBackMs)
-            .setSeekForwardIncrementMs(skipForwardMs)
             .setLoadControl(loadControl)
             .setAudioAttributes(media3AudioAttributes, /* handleAudioFocus= */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -465,7 +471,10 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     newPosition: Player.PositionInfo,
                     reason: Int
                 ) {
-                    if (reason != Player.DISCONTINUITY_REASON_SEEK || playWhenReady) return
+                    if (reason != Player.DISCONTINUITY_REASON_SEEK) return
+                    // Another chapter was chosen: it plays to the end of that one
+                    if (sleepAtEndOfChapter) previousChapterIndex = chapterAt(newPosition.positionMs / 1000)
+                    if (playWhenReady) return
                     playerState.updatePosition(newPosition.positionMs / 1000)
                     if (unsavedPlace() == null) return
                     // Waited for long: this moves a place that may be an old one
@@ -511,6 +520,15 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             })
         }
 
+        // Wrap the player with ForwardingPlayer to intercept previous/next as seek back/forward
+        forwardingPlayer = AudiobookForwardingPlayer(player!!)
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, forwardingPlayer!!, MediaLibrarySessionCallback())
+            .setCustomLayout(sessionButtons())
+            .build()
+    }
+
+    private fun sessionButtons(): List<CommandButton> {
         // Create command buttons for notification using standard player commands
         // This helps the notification provider recognize them as seek buttons
         val skipBackSeconds = userPreferences.skipBackwardSeconds.value
@@ -534,12 +552,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
             .build()
 
-        // Wrap the player with ForwardingPlayer to intercept previous/next as seek back/forward
-        forwardingPlayer = AudiobookForwardingPlayer(player!!)
-
-        mediaLibrarySession = MediaLibrarySession.Builder(this, forwardingPlayer!!, MediaLibrarySessionCallback())
-            .setCustomLayout(listOf(seekBackButton, playPauseButton, seekForwardButton))
-            .build()
+        return listOf(seekBackButton, playPauseButton, seekForwardButton)
     }
 
     private inner class MediaLibrarySessionCallback : MediaLibrarySession.Callback {
@@ -652,6 +665,12 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                             "All Audiobooks", 
                             MediaMetadata.MEDIA_TYPE_FOLDER_AUDIO_BOOKS,
                             "Browse entire library"
+                        ),
+                        createBrowsableMediaItem(
+                            DOWNLOADS_ID,
+                            "Downloads",
+                            MediaMetadata.MEDIA_TYPE_FOLDER_AUDIO_BOOKS,
+                            "Play without a connection"
                         )
                     )
                     android.util.Log.d("AutoService", "Returning ${items.size} root items")
@@ -659,16 +678,21 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                 }
                 parentId == CONTINUE_LISTENING_ID -> {
                     android.util.Log.d("AutoService", "Loading in-progress audiobooks")
-                    loadInProgressAudiobooks(params)
+                    // The dedicated endpoints filter and sort on the server
+                    loadBooks(params) { ask { api.getInProgress(limit = 25) } }
                 }
                 parentId == RECENT_ID -> {
                     android.util.Log.d("AutoService", "Loading recent audiobooks")
-                    loadRecentAudiobooks(params)
+                    loadBooks(params) { ask { api.getRecentlyAdded(limit = 20) } }
                 }
                 parentId == ALL_BOOKS_ID -> {
                     android.util.Log.d("AutoService", "Loading all audiobooks")
-                    loadAllAudiobooks(params)
+                    // Limited for better Android Auto performance
+                    loadBooks(params) { ask { api.getAudiobooks(limit = 100) }?.audiobooks }
                 }
+                parentId == DOWNLOADS_ID -> Futures.immediateFuture(
+                    LibraryResult.ofItemList(ImmutableList.copyOf(downloadedItems()), params)
+                )
                 parentId.startsWith(CHAPTERS_PREFIX) -> {
                     // Load chapters for a specific audiobook
                     val audiobookId = parentId.removePrefix("${CHAPTERS_PREFIX}_").toIntOrNull()
@@ -697,7 +721,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         ): ListenableFuture<LibraryResult<MediaItem>> {
             // For browsable folders
             if (mediaId == ROOT_ID || mediaId == CONTINUE_LISTENING_ID ||
-                mediaId == RECENT_ID || mediaId == ALL_BOOKS_ID ||
+                mediaId == RECENT_ID || mediaId == ALL_BOOKS_ID || mediaId == DOWNLOADS_ID ||
                 mediaId.startsWith(CHAPTERS_PREFIX)) {
                 return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
             }
@@ -825,7 +849,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         /**
          * Play pressed on a headset / the system resumption UI while the
          * service wasn't running. Return the last in-progress book with its
-         * position; Media3 loads and plays it.
+         * position, or without an answer from the server the download that was
+         * played last; Media3 loads and plays it.
          */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
@@ -836,10 +861,16 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
             serviceScope.launch {
                 try {
-                    val response = api.getInProgress(limit = 1)
-                    val audiobook = if (response.isSuccessful) response.body()?.firstOrNull() else null
+                    val download = downloadManager.lastPlayedDownload()
+                    val inProgress = ask(if (download == null) SERVER_TIMEOUT_MS else RESUME_TIMEOUT_MS) {
+                        api.getInProgress(limit = 1)
+                    }
+                    val audiobook = if (inProgress != null) inProgress.firstOrNull() else download?.newestCopy()
                     if (audiobook != null) {
-                        val resolved = ResolvedRequest(audiobook, startOf(audiobook.id, audiobook.progress), applyRewind = true)
+                        val resolved = ResolvedRequest(
+                            audiobook, startOf(audiobook.id, audiobook.progress), applyRewind = true,
+                            isConfirmed = inProgress != null
+                        )
                         future.set(toItemsWithStartPosition(resolved))
                     } else {
                         future.setException(IllegalStateException("No audiobook to resume"))
@@ -877,9 +908,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         val searchQuery = mediaItem.requestMetadata.searchQuery
         if (!searchQuery.isNullOrBlank()) {
             android.util.Log.d("AutoService", "Voice search detected: $searchQuery")
-            val response = api.getAudiobooks(search = searchQuery, limit = 5)
-            val book = if (response.isSuccessful) response.body()?.audiobooks?.firstOrNull() else null
-            return book?.let { ResolvedRequest(it, startOf(it.id, it.progress), applyRewind = true) }
+            val found = ask { api.getAudiobooks(search = searchQuery, limit = 5) }?.audiobooks
+            val book = (found ?: downloadsMatching(searchQuery)).firstOrNull()
+            return book?.let {
+                ResolvedRequest(it, startOf(it.id, it.progress), applyRewind = true, isConfirmed = found != null)
+            }
         }
 
         val mediaId = mediaItem.mediaId
@@ -910,31 +943,42 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
     /** What the server knows now, or null when it doesn't answer in time. */
     private suspend fun progressOnServer(audiobookId: Int): Progress? =
-        withTimeoutOrNull(PLACE_CHECK_TIMEOUT_MS) {
+        ask(PLACE_CHECK_TIMEOUT_MS) { api.getProgress(audiobookId) }
+
+    /** The server's answer, or null when it refuses or takes longer than [timeoutMs]. */
+    private suspend fun <T : Any> ask(timeoutMs: Long = SERVER_TIMEOUT_MS, request: suspend () -> Response<T>): T? =
+        withTimeoutOrNull(timeoutMs) {
             try {
-                api.getProgress(audiobookId).takeIf { it.isSuccessful }?.body()
+                request().takeIf { it.isSuccessful }?.body()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.w("AudioPlaybackService", "Could not ask for the place of book $audiobookId", e)
+                android.util.Log.w("AudioPlaybackService", "No answer from the server", e)
                 null
             }
         }
 
     private suspend fun fetchAudiobook(audiobookId: Int): Audiobook? {
         audiobookCache[audiobookId]?.let { return it }
-        val fromServer = try {
-            api.getAudiobook(audiobookId).body()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.w("AutoService", "getAudiobook failed; trying downloaded copy", e)
-            null
-        }
-        val book = fromServer ?: downloadManager.getDownloadedBook(audiobookId)?.audiobook
+        val download = downloadManager.getDownloadedBook(audiobookId)
+        val book = ask(if (download == null) SERVER_TIMEOUT_MS else PLACE_CHECK_TIMEOUT_MS) { api.getAudiobook(audiobookId) }
+            ?: download?.withChapters()
         book?.let { audiobookCache[audiobookId] = it }
         return book
     }
+
+    private fun DownloadedBook.withChapters() =
+        if (audiobook.chapters.isNullOrEmpty()) audiobook.copy(chapters = chapters) else audiobook
+
+    /** What a list has shown before is at least as new as the download's copy. */
+    private fun DownloadedBook.newestCopy() = audiobookCache[audiobook.id] ?: withChapters()
+
+    private fun downloads(): List<Audiobook> = downloadManager.playableDownloads().map { it.newestCopy() }
+
+    private fun downloadedItems(): List<MediaItem> = downloads().map { createPlayableMediaItem(it, showsChapters = false) }
+
+    private fun downloadsMatching(query: String): List<Audiobook> =
+        downloads().filter { it.title.contains(query, ignoreCase = true) || it.author?.contains(query, ignoreCase = true) == true }
 
     /** Build the playable item and remember the book so we adopt it once loaded. */
     private fun prepareSessionItem(resolved: ResolvedRequest): MediaItem {
@@ -979,6 +1023,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         playerState.updatePosition(seconds.toLong())
         savedPlace = SavedPlace(audiobookId, seconds, playing = false)
         placeCheckedAt = SystemClock.elapsedRealtime()
+        serviceScope.launch(Dispatchers.IO) { downloadManager.markPlayed(audiobookId) }
     }
 
     /**
@@ -1000,26 +1045,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             return
         }
 
-        try {
-            android.util.Log.d("AutoService", "Searching for: $query")
-            val response = api.getAudiobooks(search = query, limit = 20)
-            if (response.isSuccessful) {
-                val audiobooks = response.body()?.audiobooks ?: emptyList()
-                android.util.Log.d("AutoService", "Search found ${audiobooks.size} results for '$query'")
-
-                lastSearchResults = audiobooks.map { book ->
-                    createPlayableMediaItem(book)
-                }
-            } else {
-                android.util.Log.e("AutoService", "Search failed: ${response.code()}")
-                lastSearchResults = emptyList()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.e("AutoService", "Exception during search", e)
-            lastSearchResults = emptyList()
-        }
+        val books = ask { api.getAudiobooks(search = query, limit = 20) }?.audiobooks ?: downloadsMatching(query)
+        lastSearchResults = books.map { createPlayableMediaItem(it) }
     }
 
     /**
@@ -1136,10 +1163,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         serviceScope.launch {
             try {
-                val audiobook = audiobookCache[audiobookId] ?: run {
-                    val response = api.getAudiobook(audiobookId)
-                    response.body()?.also { audiobookCache[audiobookId] = it }
-                }
+                val audiobook = fetchAudiobook(audiobookId)
 
                 if (audiobook != null && !audiobook.chapters.isNullOrEmpty()) {
                     val coverArtUri = coverArtUriFor(audiobook)
@@ -1200,122 +1224,23 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             .build()
     }
 
-    private fun loadInProgressAudiobooks(params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+    /** A list from the server; empty when it doesn't answer. */
+    private fun loadBooks(params: LibraryParams?, request: suspend () -> List<Audiobook>?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
         val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
 
-        // Check if we have authentication
-        val serverUrl = authRepository.getServerUrlSync()
-        val token = authRepository.getTokenSync()
-        if (serverUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
-            android.util.Log.w("AutoService", "Missing authentication for in-progress books")
+        if (authRepository.getServerUrlSync().isNullOrEmpty() || authRepository.getTokenSync().isNullOrEmpty()) {
+            android.util.Log.w("AutoService", "Missing authentication for a list of books")
             future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
             return future
         }
 
         serviceScope.launch {
+            var items = emptyList<MediaItem>()
             try {
-                android.util.Log.d("AutoService", "Fetching in-progress audiobooks")
-                // Use the dedicated /meta/in-progress endpoint for proper server-side filtering and sorting
-                val response = api.getInProgress(limit = 25)
-                if (response.isSuccessful) {
-                    val inProgressBooks = response.body() ?: emptyList()
-                    android.util.Log.d("AutoService", "Found ${inProgressBooks.size} in-progress books")
-
-                    val mediaItems = inProgressBooks.map { book ->
-                        createPlayableMediaItem(book)
-                    }
-                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(mediaItems), params))
-                } else {
-                    android.util.Log.e("AutoService", "Failed to load in-progress books: ${response.code()}")
-                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                }
-            } catch (e: CancellationException) {
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("AutoService", "Exception loading in-progress books", e)
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-            }
-        }
-
-        return future
-    }
-
-    private fun loadRecentAudiobooks(params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-        val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-
-        // Check if we have authentication
-        val serverUrl = authRepository.getServerUrlSync()
-        val token = authRepository.getTokenSync()
-        if (serverUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
-            android.util.Log.w("AutoService", "Missing authentication for recent books")
-            future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-            return future
-        }
-
-        serviceScope.launch {
-            try {
-                android.util.Log.d("AutoService", "Fetching recent audiobooks")
-                // Use the dedicated /meta/recent endpoint for proper server-side sorting
-                val response = api.getRecentlyAdded(limit = 20)
-                if (response.isSuccessful) {
-                    val recentBooks = response.body() ?: emptyList()
-                    android.util.Log.d("AutoService", "Found ${recentBooks.size} recent books")
-
-                    val mediaItems = recentBooks.map { book ->
-                        createPlayableMediaItem(book)
-                    }
-                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(mediaItems), params))
-                } else {
-                    android.util.Log.e("AutoService", "Failed to load recent books: ${response.code()}")
-                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                }
-            } catch (e: CancellationException) {
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("AutoService", "Exception loading recent books", e)
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-            }
-        }
-
-        return future
-    }
-
-    private fun loadAllAudiobooks(params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-        val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-
-        // Check if we have authentication
-        val serverUrl = authRepository.getServerUrlSync()
-        val token = authRepository.getTokenSync()
-        if (serverUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
-            android.util.Log.w("AutoService", "Missing authentication for all books")
-            future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-            return future
-        }
-
-        serviceScope.launch {
-            try {
-                android.util.Log.d("AutoService", "Fetching all audiobooks")
-                val response = api.getAudiobooks(limit = 100) // Reduced limit for better Android Auto performance
-                if (response.isSuccessful) {
-                    val audiobooks = response.body()?.audiobooks ?: emptyList()
-                    android.util.Log.d("AutoService", "Found ${audiobooks.size} total books")
-                    
-                    val mediaItems = audiobooks.map { book ->
-                        createPlayableMediaItem(book)
-                    }
-                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(mediaItems), params))
-                } else {
-                    android.util.Log.e("AutoService", "Failed to load all books: ${response.code()}")
-                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                }
-            } catch (e: CancellationException) {
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("AutoService", "Exception loading all books", e)
-                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                items = request().orEmpty().map { createPlayableMediaItem(it) }
+            } finally {
+                // Also when the service stops: the controller waits for it.
+                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
         }
 
@@ -1326,31 +1251,18 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         val future = SettableFuture.create<LibraryResult<MediaItem>>()
 
         serviceScope.launch {
+            var result = LibraryResult.ofError<MediaItem>(SessionError.ERROR_NOT_SUPPORTED)
             try {
-                val response = api.getAudiobook(audiobookId)
-                if (response.isSuccessful) {
-                    val audiobook = response.body()
-                    if (audiobook != null) {
-                        val mediaItem = createPlayableMediaItem(audiobook)
-                        future.set(LibraryResult.ofItem(mediaItem, null))
-                    } else {
-                        future.set(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
-                    }
-                } else {
-                    future.set(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
-                }
-            } catch (e: CancellationException) {
-                future.set(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
-                throw e
-            } catch (e: Exception) {
-                future.set(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
+                fetchAudiobook(audiobookId)?.let { result = LibraryResult.ofItem(createPlayableMediaItem(it), null) }
+            } finally {
+                future.set(result)
             }
         }
 
         return future
     }
 
-    private fun createPlayableMediaItem(audiobook: Audiobook): MediaItem {
+    private fun createPlayableMediaItem(audiobook: Audiobook, showsChapters: Boolean = true): MediaItem {
         // Cache the audiobook for later use
         audiobookCache[audiobook.id] = audiobook
 
@@ -1384,7 +1296,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         }
 
         // Make audiobook browsable if it has chapters
-        val hasChapters = !audiobook.chapters.isNullOrEmpty()
+        val hasChapters = showsChapters && !audiobook.chapters.isNullOrEmpty()
 
         return MediaItem.Builder()
             .setMediaId(audiobook.id.toString())
@@ -1476,12 +1388,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
     /** Restore saved playback speed, or use the default preference if none was saved. */
     private fun applySavedPlaybackSpeed() {
-        val savedSpeed = authRepository.getPlaybackSpeed()
-        val effectiveSpeed = if (savedSpeed == 1.0f) {
-            userPreferences.defaultPlaybackSpeed.value
-        } else {
-            savedSpeed
-        }
+        val effectiveSpeed = authRepository.getPlaybackSpeed() ?: userPreferences.defaultPlaybackSpeed.value
         player?.setPlaybackSpeed(effectiveSpeed)
         playerState.updatePlaybackSpeed(effectiveSpeed)
     }
@@ -1644,11 +1551,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     }
 
     fun setSleepTimer(minutes: Int) {
-        sleepTimerJob?.cancel()
-        if (minutes <= 0) {
-            playerState.updateSleepTimerRemaining(null)
-            return
-        }
+        cancelSleepTimer()
+        if (minutes <= 0) return
 
         val totalSeconds = minutes * 60L
         playerState.updateSleepTimerRemaining(totalSeconds)
@@ -1684,14 +1588,12 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         playerState.updateSleepAtEndOfChapter(true)
 
         // Initialize the previous chapter index based on current position
-        val currentPositionSec = player?.currentPosition?.div(1000) ?: 0L
-        val chapters = playerState.currentAudiobook.value?.chapters
-        previousChapterIndex = if (!chapters.isNullOrEmpty()) {
-            chapters.indexOfLast { it.startTime <= currentPositionSec.toDouble() }
-        } else {
-            -1
-        }
+        previousChapterIndex = chapterAt(player?.currentPosition?.div(1000) ?: 0L)
     }
+
+    /** Index of the chapter at [seconds], or -1. */
+    private fun chapterAt(seconds: Long): Int =
+        playerState.currentAudiobook.value?.chapters?.indexOfLast { it.startTime <= seconds.toDouble() } ?: -1
 
     private fun startPositionUpdates() {
         positionUpdateJob?.cancel()
@@ -1706,9 +1608,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     if (sleepAtEndOfChapter) {
                         val chapters = playerState.currentAudiobook.value?.chapters
                         if (!chapters.isNullOrEmpty()) {
-                            val currentChapterIdx = chapters.indexOfLast { ch ->
-                                ch.startTime <= positionSec.toDouble()
-                            }
+                            val currentChapterIdx = chapterAt(positionSec)
                             if (previousChapterIndex >= 0 && currentChapterIdx != previousChapterIndex) {
                                 // Chapter changed - pause playback
                                 it.pause()
@@ -2015,8 +1915,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                         val answer = api.updateProgress(place.audiobookId, ProgressUpdateRequest(place.position, 0, "stopped", isReplay = !isPlaceConfirmed))
                         if (answer.isSuccessful) downloadManager.onPlaceSaved(place.audiobookId, place.position, isReplay = !isPlaceConfirmed)
                     }
-                    // What was saved here only is gone after logout.
-                    if (pendingProgressReplayer.hasWaiting()) pendingProgressReplayer.replayAll()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

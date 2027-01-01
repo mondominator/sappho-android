@@ -9,7 +9,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
 import com.google.common.truth.Truth.assertThat
+import com.google.common.util.concurrent.ListenableFuture
 import com.sappho.audiobooks.cast.CastManager
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
@@ -17,8 +19,10 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.Session
 import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.domain.model.Chapter
 import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.DownloadedBook
 import com.sappho.audiobooks.download.PendingProgress
 import com.sappho.audiobooks.sync.PendingProgressReplayer
 import io.mockk.clearMocks
@@ -32,6 +36,7 @@ import io.mockk.runs
 import io.mockk.unmockkAll
 import io.mockk.verify
 import io.mockk.verifyOrder
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
@@ -66,6 +71,7 @@ class PlaybackProgressTest {
         every { isCasting() } returns false
         every { isPlaying } returns castPlaying
     }
+    private val skipForward = MutableStateFlow(15)
     private var account = "https://books.example#1"
 
     // The phone's player, as far as the service looks at it
@@ -99,7 +105,8 @@ class PlaybackProgressTest {
         service.okHttpClient = okhttp3.OkHttpClient()
         service.userPreferences = mockk<UserPreferencesRepository> {
             every { skipBackwardSeconds } returns MutableStateFlow(15)
-            every { skipForwardSeconds } returns MutableStateFlow(15)
+            every { skipForwardSeconds } returns skipForward
+            every { defaultPlaybackSpeed } returns MutableStateFlow(1.75f)
             every { bufferSizeSeconds } returns MutableStateFlow(60)
             every { rewindOnResumeSeconds } returns MutableStateFlow(0)
             every { dataSaverStreaming } returns MutableStateFlow(false)
@@ -542,5 +549,161 @@ class PlaybackProgressTest {
         coEvery { api.getProgress(7) } throws IOException("offline")
         waiting.value = mapOf(7 to PendingProgress(7, 9_000, timestamp = 1))
         assertThat(startSecondsInTheCar(7)).isEqualTo(9_000)
+    }
+
+    private fun inChapters(vararg starts: Int) = book(7).copy(
+        chapters = starts.mapIndexed { index, start ->
+            Chapter(id = index, audiobookId = 7, fileId = 1, startTime = start.toDouble(), endTime = null, title = null, duration = null)
+        }
+    )
+
+    @Test
+    fun `another sleep timer, or none, ends the one for the chapter`() {
+        play(3_600)
+        for (minutes in listOf(0, 30)) {
+            service.setSleepTimerEndOfChapter()
+            assertThat(state.sleepAtEndOfChapter.value).isTrue()
+            service.setSleepTimer(minutes)
+            assertThat(state.sleepAtEndOfChapter.value).isFalse()
+            assertThat(privateField("sleepAtEndOfChapter")).isEqualTo(false)
+        }
+        assertThat(state.sleepTimerRemaining.value).isAtLeast(1_799)
+    }
+
+    @Test
+    fun `with a timer for the chapter, another chapter plays to its own end`() {
+        play(100)
+        state.updateAudiobook(inChapters(0, 1_000, 2_000))
+        var position = 100L
+        every { exo.currentPosition } answers { position * 1000 }
+        service.setSleepTimerEndOfChapter()
+        pass(1)
+        position = 1_000
+        service.seekTo(1_000)
+        pass(2)
+        assertThat(playing).isTrue()
+
+        position = 2_000
+        pass(1)
+        assertThat(playing).isFalse()
+    }
+
+    @Test
+    fun `a speed of 1 is a choice like any other`() {
+        every { auth.getPlaybackSpeed() } returns 1.0f
+        play(100)
+        assertThat(state.playbackSpeed.value).isEqualTo(1.0f)
+    }
+
+    @Test
+    fun `without a choice it is the speed from the settings`() {
+        every { auth.getPlaybackSpeed() } returns null
+        play(100)
+        assertThat(state.playbackSpeed.value).isEqualTo(1.75f)
+    }
+
+    @Test
+    fun `the system's skip button uses the length that is set now`() {
+        play(3_600)
+        val system = privateField("forwardingPlayer") as Player
+        skipForward.value = 30
+        system.seekForward()
+        assertThat(state.currentPosition.value).isEqualTo(3_630)
+        assertThat(system.seekForwardIncrement).isEqualTo(30_000)
+    }
+
+    // The car, and the play button of a headset
+
+    private val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true)
+    private val car = mockk<MediaSession.ControllerInfo>(relaxed = true)
+    private val callback by lazy {
+        Class.forName("${AudioPlaybackService::class.java.name}\$MediaLibrarySessionCallback")
+            .getDeclaredConstructor(AudioPlaybackService::class.java).apply { isAccessible = true }
+            .newInstance(service) as MediaLibraryService.MediaLibrarySession.Callback
+    }
+
+    private fun <T> answerWithin(seconds: Long, future: ListenableFuture<T>): T {
+        pass(seconds)
+        assertThat(future.isDone).isTrue()
+        return future.get()
+    }
+
+    private fun idsIn(list: String, seconds: Long = 0) =
+        answerWithin(seconds, callback.onGetChildren(session, car, list, 0, 100, null)).value!!.map { it.mediaId }
+
+    private fun downloaded(id: Int, title: String = "Tin Harbour", position: Int = 0) = DownloadedBook(
+        audiobook = book(id).copy(title = title, progress = Progress(position = position, completed = 0)),
+        filePath = "/downloads/$id.m4b", fileSize = 1, downloadedAt = 1
+    )
+
+    private fun serverNeverAnswers() {
+        coEvery { api.getInProgress(any()) } coAnswers { awaitCancellation() }
+        coEvery { api.getRecentlyAdded(any()) } coAnswers { awaitCancellation() }
+        coEvery { api.getAudiobooks(any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+        coEvery { api.getAudiobook(any()) } coAnswers { awaitCancellation() }
+        coEvery { api.getProgress(any()) } coAnswers { awaitCancellation() }
+    }
+
+    @Test
+    fun `the car lists the downloads without asking the server`() {
+        serverNeverAnswers()
+        every { downloads.playableDownloads() } returns listOf(downloaded(8), downloaded(7))
+        assertThat(idsIn("__ROOT__")).contains("__DOWNLOADS__")
+        assertThat(idsIn("__DOWNLOADS__")).containsExactly("8", "7").inOrder()
+    }
+
+    @Test
+    fun `no list in the car hangs when the server doesn't answer`() {
+        serverNeverAnswers()
+        for (list in listOf("__CONTINUE_LISTENING__", "__RECENT__", "__ALL_BOOKS__", "7")) {
+            assertThat(idsIn(list, seconds = 11)).isEmpty()
+        }
+    }
+
+    @Test
+    fun `a list still comes from the server when it answers`() {
+        coEvery { api.getInProgress(any()) } returns Response.success(listOf(book(3), book(4)))
+        assertThat(idsIn("__CONTINUE_LISTENING__")).containsExactly("3", "4").inOrder()
+    }
+
+    @Test
+    fun `a headset goes on with the last played download when the server doesn't answer`() {
+        serverNeverAnswers()
+        every { downloads.lastPlayedDownload() } returns downloaded(7, position = 500)
+        waiting.value = mapOf(7 to PendingProgress(7, 900, timestamp = 1))
+
+        val start = answerWithin(6, callback.onPlaybackResumption(session, car))
+
+        assertThat(start.mediaItems.single().mediaId).isEqualTo("7")
+        assertThat(start.startPositionMs).isEqualTo(900_000)
+        val request = (privateField("pendingSessionBooks") as Map<*, *>)["7"]!!
+        assertThat(request.javaClass.getDeclaredField("isConfirmed").apply { isAccessible = true }.get(request)).isEqualTo(false)
+    }
+
+    @Test
+    fun `a headset goes on with the server's book when it answers`() {
+        every { downloads.lastPlayedDownload() } returns downloaded(7, position = 500)
+        coEvery { api.getInProgress(any()) } returns
+            Response.success(listOf(book(9).copy(progress = Progress(position = 60, completed = 0))))
+        val start = answerWithin(0, callback.onPlaybackResumption(session, car))
+        assertThat(start.mediaItems.single().mediaId).isEqualTo("9")
+        assertThat(start.startPositionMs).isEqualTo(60_000)
+    }
+
+    @Test
+    fun `a download asked for by name plays without a connection`() {
+        serverNeverAnswers()
+        every { downloads.playableDownloads() } returns listOf(downloaded(8, "Winter"), downloaded(7, position = 500))
+        val asked = MediaItem.Builder()
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery("tin harbour").build()).build()
+        val start = answerWithin(11, callback.onSetMediaItems(session, car, mutableListOf(asked), 0, 0))
+        assertThat(start.mediaItems.single().mediaId).isEqualTo("7")
+        assertThat(start.startPositionMs).isEqualTo(500_000)
+    }
+
+    @Test
+    fun `a book that starts is remembered as the last played one`() {
+        play(100)
+        verify(timeout = 2_000) { downloads.markPlayed(7) }
     }
 }
