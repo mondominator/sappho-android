@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -81,6 +82,10 @@ class DownloadManager @Inject constructor(
     // Pending progress for the signed-in account, keyed by book id.
     private val _pendingProgress = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
     val pendingProgress: StateFlow<Map<Int, PendingProgress>> = _pendingProgress
+
+    // The place the server was last known to have, by account and book. Kept
+    // while the app runs: a different one means the book went on elsewhere.
+    private val serverPlaces = ConcurrentHashMap<Pair<String?, Int>, Int>()
 
     // Serialize JSON metadata file writes: DownloadService and this class can
     // both trigger saves concurrently, and unsynchronized writes could leave
@@ -445,7 +450,8 @@ class DownloadManager @Inject constructor(
      * That the book was finished is not in there and stays queued, now with this
      * position so that sending it doesn't move the book.
      */
-    fun onPlaceSaved(audiobookId: Int, position: Int) {
+    fun onPlaceSaved(audiobookId: Int, position: Int, isReplay: Boolean = false) {
+        if (isReplay) onReplayed(currentAccount(), audiobookId, position) else onServerPlace(audiobookId, position)
         val waiting = _pendingProgress.value[audiobookId] ?: return
         if (waiting.completed == 1) {
             allPending.update { list -> list.map { if (it == waiting) it.copy(position = position) else it } }
@@ -454,6 +460,23 @@ class DownloadManager @Inject constructor(
         } else {
             clearPendingProgress(audiobookId)
         }
+    }
+
+    /** What the server was last known to have, or null. */
+    fun knownServerPlace(audiobookId: Int): Int? = serverPlaces[currentAccount() to audiobookId]
+
+    fun onServerPlace(audiobookId: Int, position: Int) {
+        serverPlaces[currentAccount() to audiobookId] = position
+    }
+
+    /** The server took the entry, or ignored it because it has a further place. */
+    fun onReplayed(entry: PendingProgress) {
+        if (entry.completed == 1) serverPlaces[entry.accountKey to entry.audiobookId] = entry.position
+        else onReplayed(entry.accountKey, entry.audiobookId, entry.position)
+    }
+
+    private fun onReplayed(account: String?, audiobookId: Int, position: Int) {
+        serverPlaces.computeIfPresent(account to audiobookId) { _, known -> maxOf(known, position) }
     }
 
     /** Remove whatever is queued for the book. Only the signed-in account's entry is touched. */
@@ -471,6 +494,7 @@ class DownloadManager @Inject constructor(
      */
     fun onFinishedMarkRemoved(audiobookId: Int, position: Int) {
         clearPendingProgress(audiobookId)
+        onServerPlace(audiobookId, position)
         updateDownloadedBookProgress(audiobookId, position, completed = 0)
     }
 

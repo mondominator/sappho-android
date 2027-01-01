@@ -68,6 +68,7 @@ class PendingProgressReplayer @Inject constructor(
                 )
                 when {
                     response.isSuccessful -> {
+                        downloadManager.onReplayed(entry)
                         downloadManager.clearPendingProgressIfUnchanged(entry)
                         synced++
                     }

@@ -28,6 +28,8 @@ object Timing {
     const val POLL_INTERVAL_MS = 1000L
     /** 10000ms - Background sync interval */
     const val SYNC_INTERVAL_MS = 10000L
+    /** 8s - A save that takes longer has failed: it is queued before the next one starts */
+    const val SAVE_TIMEOUT_MS = 8_000L
 
     // UI feedback delays
     /** 1500ms - Toast/snackbar duration, marquee pause */

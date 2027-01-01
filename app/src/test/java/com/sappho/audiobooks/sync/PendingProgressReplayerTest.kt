@@ -50,6 +50,7 @@ class PendingProgressReplayerTest {
         val result = replayer.replayAll()
 
         verify { downloadManager.clearPendingProgressIfUnchanged(entry) }
+        verify { downloadManager.onReplayed(entry) }
         assertThat(result.needsRetry).isFalse()
     }
 

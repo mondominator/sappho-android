@@ -110,13 +110,24 @@ object ProgressPolicy {
      * Where a player waiting at [here] goes on after a while. It moves only when
      * the book went on elsewhere. It stays put when the server can't be asked
      * ([server] null), knows no place, has the book as finished, or still has
-     * the place this player [saved] last.
+     * the place this player [saved] last or [known] it to have: then the
+     * listener went back here, and the server hasn't heard of it.
      */
-    fun placeToResume(here: Int, saved: Int?, server: Progress?, waiting: PendingProgress?): Int {
+    fun placeToResume(here: Int, saved: Int?, known: Int?, server: Progress?, waiting: PendingProgress?): Int {
         if (server == null) return here
         val latest = latestPlace(server, waiting)
         if (latest == null || latest.completed == 1 || latest.position <= 0) return here
-        val known = listOfNotNull(here, saved)
-        return if (known.any { abs(it - latest.position) <= SAME_PLACE_SECONDS }) here else latest.position
+        val ours = listOfNotNull(here, saved, known)
+        return if (ours.any { isSamePlace(it, latest.position) || isSamePlace(it, server.position) }) here else latest.position
     }
+
+    /**
+     * Whether a player at [here] may overwrite what the [server] has: nothing
+     * happened elsewhere since the place it was [known] to have, or it is not
+     * ahead. Otherwise its saves may only move the book forward.
+     */
+    fun mayOverwrite(here: Int, known: Int?, server: Progress): Boolean =
+        server.position <= here || (known != null && isSamePlace(known, server.position))
+
+    private fun isSamePlace(a: Int, b: Int) = abs(a - b) <= SAME_PLACE_SECONDS
 }

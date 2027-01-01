@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -468,12 +469,14 @@ class CastManager @Inject constructor(
         }
         val session = authRepository.currentSession()
         val hasServerIt = try {
-            OneAccount.run(session) {
-                api.updateProgress(
-                    book.id,
-                    ProgressUpdateRequest(position = position.toInt(), completed = 0, state = state)
-                )
-            }.isSuccessful
+            withTimeoutOrNull(Timing.SAVE_TIMEOUT_MS) {
+                OneAccount.run(session) {
+                    api.updateProgress(
+                        book.id,
+                        ProgressUpdateRequest(position = position.toInt(), completed = 0, state = state)
+                    )
+                }.isSuccessful
+            } ?: false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

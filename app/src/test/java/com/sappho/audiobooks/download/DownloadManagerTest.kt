@@ -348,6 +348,22 @@ class DownloadManagerTest {
         assertThat(newManager().getPendingProgressList()).isEmpty()
     }
 
+    @Test
+    fun `what the server has is remembered, and a replay never takes it back`() {
+        downloadManager.onReplayed(PendingProgress(7, 3_000, timestamp = 1, accountKey = account))
+        assertThat(downloadManager.knownServerPlace(7)).isNull() // it may have a further one
+
+        downloadManager.onPlaceSaved(7, 3_600)
+        downloadManager.onReplayed(PendingProgress(7, 3_100, timestamp = 1, accountKey = account))
+        downloadManager.onPlaceSaved(7, 3_200, isReplay = true)
+        assertThat(downloadManager.knownServerPlace(7)).isEqualTo(3_600)
+        downloadManager.onReplayed(PendingProgress(7, 4_000, timestamp = 1, accountKey = account))
+        assertThat(downloadManager.knownServerPlace(7)).isEqualTo(4_000)
+
+        account = "https://server-b#1"
+        assertThat(downloadManager.knownServerPlace(7)).isNull()
+    }
+
     private fun createSampleAudiobook(id: Int): Audiobook {
         return Audiobook(
             id = id,

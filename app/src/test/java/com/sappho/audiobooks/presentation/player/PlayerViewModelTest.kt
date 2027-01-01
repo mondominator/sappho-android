@@ -302,6 +302,23 @@ class PlayerViewModelTest {
         coVerify { castManager.castAudiobook(any(), any(), any(), 0) }
     }
 
+    @Test
+    fun `a book the listener went back in offline goes on there after the service stopped`() = runTest {
+        sharedPlayerState.updateAudiobook(book(1))
+        sharedPlayerState.updatePosition(3_100)
+        every { downloadManager.knownServerPlace(1) } returns 3_600
+        val onServer = Progress(position = 3_600, completed = 0)
+        coEvery { api.getProgress(1) } returns Response.success(onServer)
+        coEvery { api.getAudiobook(1) } returns Response.success(book(1, onServer))
+        every { castManager.isCasting() } returns true // no service to start in a unit test
+
+        withService(null) { viewModel.checkForUpdatedProgress(1) }
+        viewModel.loadAndStartPlayback(1, null)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerify { castManager.castAudiobook(any(), any(), any(), 3_100) }
+    }
+
     // --- togglePlayPauseWithGuard tests ---
 
     @Test

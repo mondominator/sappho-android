@@ -108,8 +108,24 @@ class ProgressPolicyTest {
         assertThat(place.position to place.completed).isEqualTo(0 to 1)
     }
 
-    private fun resume(server: Progress?, here: Int = 3_600, saved: Int? = 3_600, waiting: PendingProgress? = null) =
-        ProgressPolicy.placeToResume(here, saved, server, waiting)
+    private fun resume(server: Progress?, here: Int = 3_600, saved: Int? = 3_600, known: Int? = null, waiting: PendingProgress? = null) =
+        ProgressPolicy.placeToResume(here, saved, known, server, waiting)
+
+    @Test
+    fun `going back offline is not undone by the place the server still has`() {
+        assertThat(resume(server(3_600), here = 3_100, saved = 3_100, known = 3_600)).isEqualTo(3_100)
+        assertThat(resume(server(3_600), here = 3_100, saved = 3_100, known = 3_600, waiting = waiting(3_100))).isEqualTo(3_100)
+        // It did go on elsewhere
+        assertThat(resume(server(5_000), here = 3_100, saved = 3_100, known = 3_600)).isEqualTo(5_000)
+    }
+
+    @Test
+    fun `a player behind the server's place may overwrite it only when it knew that place`() {
+        assertThat(ProgressPolicy.mayOverwrite(here = 500, known = 2_000, server = server(2_000))).isTrue()
+        assertThat(ProgressPolicy.mayOverwrite(here = 2_100, known = 500, server = server(2_000))).isTrue()
+        assertThat(ProgressPolicy.mayOverwrite(here = 600, known = 500, server = server(2_000))).isFalse()
+        assertThat(ProgressPolicy.mayOverwrite(here = 600, known = null, server = server(2_000))).isFalse()
+    }
 
     @Test
     fun `playing on goes to where the book went elsewhere, forward or back`() {

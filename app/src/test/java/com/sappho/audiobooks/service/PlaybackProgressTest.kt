@@ -59,6 +59,7 @@ class PlaybackProgressTest {
     private val downloads = mockk<DownloadManager>(relaxed = true)
     private val replayer = mockk<PendingProgressReplayer>(relaxed = true)
     private val waiting = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
+    private val known = mutableMapOf<Int, Int>()
     private val state = PlayerState()
     private val castPlaying = MutableStateFlow(false)
     private val castManager = mockk<CastManager>(relaxed = true) {
@@ -83,6 +84,8 @@ class PlaybackProgressTest {
         every { auth.getPlaybackSpeed() } returns 1.5f
         every { downloads.pendingProgress } returns waiting
         every { downloads.getLocalFilePath(any()) } returns null
+        every { downloads.knownServerPlace(any()) } answers { known[firstArg()] }
+        every { downloads.onServerPlace(any(), any()) } answers { known[firstArg()] = secondArg() }
         coEvery { api.updateProgress(any(), any()) } returns Response.success(Unit)
 
         service = Robolectric.buildService(AudioPlaybackService::class.java).get()
@@ -175,7 +178,7 @@ class PlaybackProgressTest {
     @Test
     fun `sent, so nothing waits any more`() {
         stopAt(1200)
-        verify(timeout = 2_000) { downloads.onPlaceSaved(7, 1200) }
+        verify(timeout = 2_000) { downloads.onPlaceSaved(7, 1200, any()) }
     }
 
     @Test
@@ -186,7 +189,7 @@ class PlaybackProgressTest {
             clearMocks(downloads, answers = false)
             coEvery { api.updateProgress(any(), any()) } answers { answer() }
             stopAt(1200L + index)
-            verify(exactly = 0) { downloads.onPlaceSaved(any(), any()) }
+            verify(exactly = 0) { downloads.onPlaceSaved(any(), any(), any()) }
             verify { downloads.saveOfflineProgress(7, 1200 + index) }
         }
     }
@@ -202,7 +205,7 @@ class PlaybackProgressTest {
             }
             stopAt(1200L + index)
             verify(exactly = 1) { downloads.saveOfflineProgress(7, 1200 + index) } // before it was sent
-            verify(exactly = 0) { downloads.onPlaceSaved(any(), any()) }
+            verify(exactly = 0) { downloads.onPlaceSaved(any(), any(), any()) }
         }
     }
 
@@ -323,6 +326,140 @@ class PlaybackProgressTest {
         coVerify(exactly = 0) { api.updateProgress(any(), any()) }
     }
 
+    private fun serverIsSlow() {
+        coEvery { api.getProgress(7) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+    }
+
+    /** The first 20 seconds of a book don't count, by the clock of the computer. */
+    private fun listenedForAWhile() {
+        AudioPlaybackService::class.java.getDeclaredField("playbackSessionStartTime")
+            .apply { isAccessible = true }.set(service, 0L)
+    }
+
+    @Test
+    fun `playing on from a place the server could not confirm never takes the book back`() {
+        play(500)
+        known[7] = 500
+        service.togglePlayPause()
+        serverIsSlow() // it has 2000 by now
+        pass(60)
+        service.togglePlayPause()
+        pass(4)
+        assertThat(playing).isTrue()
+        listenedForAWhile()
+        clearMocks(api, exo, answers = false)
+        every { exo.currentPosition } returns 520_000
+        pass(14)
+        serverHasItAt(2_000)
+        every { exo.currentPosition } returns 540_000
+        pass(20)
+
+        coVerify { api.updateProgress(7, match { it.position == 540 && it.isReplay }) }
+        coVerify(exactly = 0) { api.updateProgress(7, match { !it.isReplay }) }
+        verify(exactly = 0) { exo.seekTo(any<Long>()) } // nobody is moved while listening
+
+        // Past it: an ordinary player again
+        every { exo.currentPosition } returns 2_010_000
+        pass(20)
+        coVerify { api.updateProgress(7, match { it.position == 2_010 && !it.isReplay }) }
+    }
+
+    @Test
+    fun `going back while offline stays, and is saved once the server answers`() {
+        play(3_600)
+        known[7] = 3_600
+        service.togglePlayPause()
+        coEvery { api.updateProgress(any(), any()) } throws IOException("offline")
+        coEvery { api.getProgress(7) } throws IOException("offline")
+        service.seekTo(3_000)
+        idle()
+        serverHasItAt(3_600)
+        coEvery { api.updateProgress(any(), any()) } returns Response.success(Unit)
+        pass(60)
+        service.togglePlayPause()
+        idle()
+        assertThat(playing).isTrue()
+        assertThat(state.currentPosition.value).isEqualTo(3_000)
+
+        listenedForAWhile()
+        every { exo.currentPosition } returns 3_020_000
+        pass(20)
+        coVerify { api.updateProgress(7, match { it.position == 3_020 && !it.isReplay }) }
+    }
+
+    @Test
+    fun `a rewind on a player that waited for long asks first`() {
+        play(500)
+        known[7] = 500
+        service.togglePlayPause()
+        serverHasItAt(2_000)
+        pass(60)
+        clearMocks(api, answers = false)
+        service.skipBackward()
+        idle()
+        coVerify(exactly = 0) { api.updateProgress(7, match { !it.isReplay }) }
+
+        service.togglePlayPause()
+        idle()
+        assertThat(state.currentPosition.value).isEqualTo(2_000)
+    }
+
+    @Test
+    fun `a rewind after a long wait is saved when nothing happened elsewhere`() {
+        play(500)
+        known[7] = 500
+        service.togglePlayPause()
+        serverHasItAt(500)
+        pass(60)
+        service.skipBackward()
+        idle()
+        coVerify { api.updateProgress(7, ProgressUpdateRequest(485, 0, "paused")) }
+    }
+
+    @Test
+    fun `with a server that never answers the place waits on the phone`() {
+        play(3_600)
+        listenedForAWhile()
+        coEvery { api.updateProgress(any(), any()) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        every { exo.currentPosition } answers { 3_600_000L + android.os.SystemClock.uptimeMillis() }
+        pass(35)
+        verify(timeout = 2_000) { downloads.saveOfflineProgress(7, any()) }
+    }
+
+    @Test
+    fun `play while it plays moves nobody`() {
+        play(3_600)
+        serverHasItAt(9_000)
+        pass(60)
+        (privateField("forwardingPlayer") as Player).play()
+        idle()
+        coVerify(exactly = 0) { api.getProgress(any()) }
+        assertThat(state.currentPosition.value).isEqualTo(3_600)
+    }
+
+    @Test
+    fun `a second tap while the server is asked stops it`() {
+        play(3_600)
+        service.togglePlayPause()
+        serverIsSlow()
+        pass(60)
+        service.togglePlayPause()
+        pass(1)
+        assertThat(service.togglePlayPause()).isTrue()
+        pass(10)
+        assertThat(playing).isFalse()
+        assertThat(state.isLoading.value).isFalse()
+    }
+
+    @Test
+    fun `a book started in the car without an answer from the server is not confirmed`() {
+        coEvery { api.getAudiobook(7) } returns Response.success(book(7))
+        serverHasItAt(3_600)
+        assertThat(requestInTheCar(7, "isConfirmed")).isEqualTo(true)
+        coEvery { api.getProgress(7) } throws IOException("offline")
+        assertThat(requestInTheCar(7, "isConfirmed")).isEqualTo(false)
+    }
+
     private fun privateField(name: String): Any? =
         AudioPlaybackService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
 
@@ -378,7 +515,9 @@ class PlaybackProgressTest {
     }
 
     /** What Android Auto does: ask for a book by its id. */
-    private fun startSecondsInTheCar(id: Int): Int {
+    private fun startSecondsInTheCar(id: Int) = requestInTheCar(id, "startSeconds") as Int
+
+    private fun requestInTheCar(id: Int, field: String): Any? {
         val method = AudioPlaybackService::class.java.declaredMethods.single { it.name == "resolveRequestedItem" }
         method.isAccessible = true
         val request = kotlinx.coroutines.runBlocking {
@@ -386,7 +525,7 @@ class PlaybackProgressTest {
                 method.invoke(service, MediaItem.Builder().setMediaId(id.toString()).build(), continuation)
             }
         }!!
-        return request.javaClass.getDeclaredField("startSeconds").apply { isAccessible = true }.getInt(request)
+        return request.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(request)
     }
 
     @Test
