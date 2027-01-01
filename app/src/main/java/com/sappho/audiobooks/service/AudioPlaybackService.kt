@@ -1427,6 +1427,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         }
     }
 
+    override fun pauseAt(seconds: Long) {
+        player?.pause()
+        seekTo(seconds)
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         player?.setPlaybackSpeed(speed)
         playerState.updatePlaybackSpeed(speed)

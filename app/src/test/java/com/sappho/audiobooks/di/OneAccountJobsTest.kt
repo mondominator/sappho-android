@@ -359,7 +359,7 @@ class OneAccountJobsTest {
 
     @Test
     fun `the next hundred books are not deleted as somebody else`() {
-        val viewModel = LibraryViewModel(api, auth, mockk<UserPreferencesRepository>(relaxed = true))
+        val viewModel = LibraryViewModel(api, auth, mockk<UserPreferencesRepository>(relaxed = true), mockk())
         (1..150).forEach(viewModel::toggleBookSelection)
         onRequest = { if (asked.last().contains("batch/delete")) token = "theirs" }
         var isDone = false

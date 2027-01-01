@@ -23,7 +23,8 @@ import javax.inject.Inject
 class LibraryViewModel @Inject constructor(
     private val api: SapphoApi,
     private val authRepository: com.sappho.audiobooks.data.repository.AuthRepository,
-    val userPreferences: UserPreferencesRepository
+    val userPreferences: UserPreferencesRepository,
+    private val finishedMark: com.sappho.audiobooks.sync.FinishedMark
 ) : ViewModel() {
 
     companion object {
@@ -450,6 +451,30 @@ class LibraryViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.e("LibraryViewModel", "Error in batch mark finished", e)
                 onResult(false, e.message ?: "Error marking books finished")
+            }
+        }
+    }
+
+    /** For a selection of finished books only. The server has no batch route for it. */
+    fun batchMarkNotFinished(onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val ids = _selectedBookIds.value.toList()
+                val count = OneAccount.run(authRepository.currentSession()) {
+                    ids.count { finishedMark.remove(it) != null }
+                }
+                if (count > 0) {
+                    loadCategories()
+                    exitSelectionMode()
+                    onResult(count == ids.size, "Marked $count books as not finished")
+                } else {
+                    onResult(false, "Failed to mark books as not finished")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("LibraryViewModel", "Error in batch mark not finished", e)
+                onResult(false, e.message ?: "Error marking books not finished")
             }
         }
     }

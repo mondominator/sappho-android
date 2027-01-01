@@ -49,7 +49,8 @@ class AudiobookDetailViewModel @Inject constructor(
     private val networkMonitor: NetworkMonitor,
     private val downloadFreshnessChecker: com.sappho.audiobooks.download.DownloadFreshnessChecker,
     /** Routes play/pause and seeks to the cast receiver or the local player. */
-    val playbackController: com.sappho.audiobooks.service.PlaybackController
+    val playbackController: com.sappho.audiobooks.service.PlaybackController,
+    private val finishedMark: com.sappho.audiobooks.sync.FinishedMark
 ) : ViewModel() {
 
     companion object {
@@ -366,6 +367,29 @@ class AudiobookDetailViewModel @Inject constructor(
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to mark book as finished", e)
+                }
+            }
+        }
+    }
+
+    /** Takes the finished mark off again; the book goes back to the place it was at. */
+    fun markNotFinished(onFailed: () -> Unit = {}) {
+        viewModelScope.launch {
+            _audiobook.value?.let { book ->
+                try {
+                    val progress = finishedMark.remove(book.id)
+                    if (progress == null) {
+                        onFailed()
+                        return@launch
+                    }
+                    _progress.value = progress
+                    _audiobook.value = book.copy(progress = progress)
+                    loadAudiobook(book.id) // Reload to get updated progress
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to mark book as not finished", e)
+                    onFailed()
                 }
             }
         }

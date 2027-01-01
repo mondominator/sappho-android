@@ -3218,8 +3218,15 @@ fun AllBooksView(
             if (isSelectionMode && selectedBookIds.isNotEmpty()) {
                 BatchActionBar(
                     selectedCount = selectedBookIds.size,
+                    allFinished = allBooks.filter { it.id in selectedBookIds }
+                        .let { books -> books.isNotEmpty() && books.all { it.progress?.completed == 1 } },
                     onMarkFinished = {
                         viewModel.batchMarkFinished { _, message ->
+                            scope.launch { snackbarHostState.showSnackbar(message) }
+                        }
+                    },
+                    onMarkNotFinished = {
+                        viewModel.batchMarkNotFinished { _, message ->
                             scope.launch { snackbarHostState.showSnackbar(message) }
                         }
                     },
@@ -3681,7 +3688,9 @@ fun SelectableBookGridItem(
 @Composable
 fun BatchActionBar(
     selectedCount: Int,
+    allFinished: Boolean,
     onMarkFinished: () -> Unit,
+    onMarkNotFinished: () -> Unit,
     onClearProgress: () -> Unit,
     onAddToReadingList: () -> Unit,
     onAddToCollection: () -> Unit,
@@ -3699,15 +3708,19 @@ fun BatchActionBar(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Mark Finished
+            // Mark Finished, or off again when every selected book is
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .clickable(onClick = onMarkFinished)
+                    .clickable(onClick = if (allFinished) onMarkNotFinished else onMarkFinished)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.Default.CheckCircle, contentDescription = "Mark Finished", tint = SapphoSuccess)
-                Text("Finished", fontSize = 10.sp, color = SapphoIconDefault)
+                Icon(
+                    if (allFinished) Icons.Default.RemoveDone else Icons.Default.CheckCircle,
+                    contentDescription = if (allFinished) "Mark as not finished" else "Mark Finished",
+                    tint = SapphoSuccess
+                )
+                Text(if (allFinished) "Not finished" else "Finished", fontSize = 10.sp, color = SapphoIconDefault)
             }
             // Clear Progress
             Column(

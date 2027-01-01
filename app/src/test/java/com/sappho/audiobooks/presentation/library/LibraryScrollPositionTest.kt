@@ -88,7 +88,7 @@ class LibraryScrollPositionTest {
         coEvery { api.getFavorites(any()) } returns Response.success(emptyList())
         coEvery { api.getAiStatus() } returns Response.success(AiStatusResponse(configured = false, provider = null))
         coEvery { api.getLibraryStats(any()) } returns Response.error(404, "".toResponseBody())
-        viewModel = LibraryViewModel(api, mockk<AuthRepository>(relaxed = true), mockk<UserPreferencesRepository>(relaxed = true))
+        viewModel = LibraryViewModel(api, mockk<AuthRepository>(relaxed = true), mockk<UserPreferencesRepository>(relaxed = true), mockk())
     }
 
     @Test

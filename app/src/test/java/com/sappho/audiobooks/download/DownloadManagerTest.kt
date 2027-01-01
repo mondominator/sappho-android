@@ -309,6 +309,21 @@ class DownloadManagerTest {
         assertThat(part.exists()).isFalse()
     }
 
+    @Test
+    fun `taking the finished mark off drops the queue and resets the downloaded copy`() {
+        val file = File(tmp.root, "book.m4b").apply { writeText("x") }
+        val finished = createSampleAudiobook(7).copy(progress = Progress(position = 0, completed = 1))
+        downloadManager.saveDownloadedBook(finished, file.absolutePath, 1, emptyList())
+        downloadManager.saveOfflineProgress(7, 3_590)
+
+        downloadManager.onFinishedMarkRemoved(7, 1_200)
+
+        assertThat(downloadManager.getPendingProgressList()).isEmpty()
+        assertThat(newManager().getPendingProgressList()).isEmpty()
+        val progress = newManager().getDownloadedBook(7)!!.audiobook.progress!!
+        assertThat(progress.position to progress.completed).isEqualTo(1_200 to 0)
+    }
+
     private fun createSampleAudiobook(id: Int): Audiobook {
         return Audiobook(
             id = id,

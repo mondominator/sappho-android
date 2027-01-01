@@ -6,7 +6,9 @@ import com.google.common.truth.Truth.assertThat
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.FinishedMark
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.util.NetworkMonitor
 import io.mockk.coEvery
@@ -20,6 +22,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -66,7 +69,8 @@ class AudiobookDetailViewModelTest {
             downloadManager = downloadManager,
             networkMonitor = networkMonitor,
             downloadFreshnessChecker = io.mockk.mockk(relaxed = true),
-            playbackController = io.mockk.mockk(relaxed = true)
+            playbackController = io.mockk.mockk(relaxed = true),
+            finishedMark = FinishedMark(api, downloadManager, PlayerState(), io.mockk.mockk(relaxed = true))
         )
     }
 
@@ -210,6 +214,48 @@ class AudiobookDetailViewModelTest {
 
         // Then
         io.mockk.verify { downloadManager.clearDownloadError(123) }
+    }
+
+    @Test
+    fun `a finished book goes back to its place when the mark comes off`() = runTest {
+        // Given
+        val finished = Progress(position = 0, completed = 1)
+        coEvery { api.getAudiobook(123) } returns Response.success(createSampleAudiobook(123).copy(progress = finished))
+        coEvery { api.getProgress(123) } returns Response.success(finished)
+        viewModel.loadAudiobook(123)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertThat(viewModel.progress.value?.completed).isEqualTo(1)
+
+        // When
+        val back = Progress(position = 1_200, completed = 0)
+        coEvery { api.removeFinished(123) } returns Response.success(back)
+        coEvery { api.getProgress(123) } returns Response.success(back)
+        var failed = false
+        viewModel.markNotFinished { failed = true }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertThat(viewModel.progress.value).isEqualTo(back)
+        assertThat(failed).isFalse()
+        io.mockk.coVerify(exactly = 2) { api.getAudiobook(123) } // the page was loaded again
+        io.mockk.verify { downloadManager.onFinishedMarkRemoved(123, 1_200) }
+    }
+
+    @Test
+    fun `a server that can't take the mark off leaves the book finished`() = runTest {
+        val finished = Progress(position = 0, completed = 1)
+        coEvery { api.getAudiobook(123) } returns Response.success(createSampleAudiobook(123))
+        coEvery { api.getProgress(123) } returns Response.success(finished)
+        coEvery { api.removeFinished(123) } returns Response.error(404, "".toResponseBody())
+        viewModel.loadAudiobook(123)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        var failed = false
+        viewModel.markNotFinished { failed = true }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertThat(viewModel.progress.value).isEqualTo(finished)
+        assertThat(failed).isTrue()
     }
 
     private fun createSampleAudiobook(id: Int): com.sappho.audiobooks.domain.model.Audiobook {

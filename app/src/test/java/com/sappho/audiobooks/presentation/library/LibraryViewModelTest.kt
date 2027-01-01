@@ -26,6 +26,7 @@ import com.sappho.audiobooks.domain.model.LibraryStats
 import com.sappho.audiobooks.domain.model.LinkedSource
 import com.sappho.audiobooks.domain.model.SeriesInfo
 import io.mockk.coEvery
+import com.sappho.audiobooks.domain.model.Progress
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -96,8 +97,10 @@ class LibraryViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private val finishedMark = mockk<com.sappho.audiobooks.sync.FinishedMark>()
+
     private fun createViewModel(): LibraryViewModel {
-        return LibraryViewModel(api, authRepository, userPreferences)
+        return LibraryViewModel(api, authRepository, userPreferences, finishedMark)
     }
 
     // --- Initialization Tests ---
@@ -772,6 +775,26 @@ class LibraryViewModelTest {
         // Then
         assertThat(resultSuccess).isFalse()
         assertThat(resultMessage).isEqualTo("Failed to mark books as finished")
+    }
+
+    @Test
+    fun `should take the finished mark off every selected book`() = runTest {
+        // Given
+        viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectAllBooks(listOf(1, 2))
+        coEvery { finishedMark.remove(any()) } returns Progress(position = 60, completed = 0)
+        var result: Pair<Boolean, String>? = null
+
+        // When
+        viewModel.batchMarkNotFinished { success, message -> result = success to message }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertThat(result).isEqualTo(true to "Marked 2 books as not finished")
+        coVerify(exactly = 1) { finishedMark.remove(1) }
+        coVerify(exactly = 1) { finishedMark.remove(2) }
+        assertThat(viewModel.selectedBookIds.value).isEmpty()
     }
 
     @Test
