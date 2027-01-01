@@ -1,6 +1,7 @@
 package com.sappho.audiobooks.service
 
 import android.app.Application
+import android.content.Intent
 import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -9,6 +10,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
 import com.google.common.truth.Truth.assertThat
+import com.sappho.audiobooks.cast.CastManager
 import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
@@ -58,6 +60,11 @@ class PlaybackProgressTest {
     private val replayer = mockk<PendingProgressReplayer>(relaxed = true)
     private val waiting = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
     private val state = PlayerState()
+    private val castPlaying = MutableStateFlow(false)
+    private val castManager = mockk<CastManager>(relaxed = true) {
+        every { isCasting() } returns false
+        every { isPlaying } returns castPlaying
+    }
     private var account = "https://books.example#1"
 
     // The phone's player, as far as the service looks at it
@@ -84,7 +91,7 @@ class PlaybackProgressTest {
         service.downloadManager = downloads
         service.playerState = state
         service.pendingProgressReplayer = replayer
-        service.castManager = mockk(relaxed = true) { every { isCasting() } returns false }
+        service.castManager = castManager
         service.networkMonitor = mockk(relaxed = true)
         service.okHttpClient = okhttp3.OkHttpClient()
         service.userPreferences = mockk<UserPreferencesRepository> {
@@ -94,6 +101,8 @@ class PlaybackProgressTest {
             every { rewindOnResumeSeconds } returns MutableStateFlow(0)
             every { dataSaverStreaming } returns MutableStateFlow(false)
         }
+        service.playbackController = PlaybackController(castManager, service.userPreferences)
+            .apply { localPlayback = { service } }
     }
 
     @After
@@ -312,6 +321,60 @@ class PlaybackProgressTest {
         pass(31 * 60)
         coVerify(exactly = 1) { replayer.finish(7) }
         coVerify(exactly = 0) { api.updateProgress(any(), any()) }
+    }
+
+    private fun privateField(name: String): Any? =
+        AudioPlaybackService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
+
+    private fun castsFromThePhone() {
+        play(3_600)
+        service.togglePlayPause()
+        idle()
+        every { castManager.isCasting() } returns true
+        castPlaying.value = true
+        clearMocks(exo, answers = false)
+    }
+
+    @Test
+    fun `the buttons of the notification go to the receiver while casting`() {
+        castsFromThePhone()
+        AudioPlaybackService::class.java.getDeclaredMethod("registerNotificationActionReceiver")
+            .apply { isAccessible = true }.invoke(service)
+        fun tap(action: String) {
+            service.sendBroadcast(Intent(action).setPackage(service.packageName))
+            idle()
+        }
+
+        tap(AudioPlaybackService.ACTION_PLAY_PAUSE)
+        coVerify(exactly = 1) { castManager.pause() }
+        castPlaying.value = false
+        tap(AudioPlaybackService.ACTION_PLAY_PAUSE)
+        coVerify(exactly = 1) { castManager.play() }
+        tap(AudioPlaybackService.ACTION_SKIP_FORWARD)
+        coVerify(exactly = 1) { castManager.skipBy(15) }
+
+        verify(exactly = 0) { exo.play() }
+        verify(exactly = 0) { exo.seekTo(any<Long>()) }
+    }
+
+    @Test
+    fun `the system's play button pauses a playing receiver`() {
+        castsFromThePhone()
+        val system = privateField("forwardingPlayer") as Player
+
+        system.play() // all it can ask for: the phone's own player is paused
+        idle()
+        coVerify(exactly = 1) { castManager.pause() }
+
+        castPlaying.value = false
+        system.pause() // would start a receiver that toggles
+        idle()
+        coVerify(exactly = 1) { castManager.pause() }
+        coVerify(exactly = 0) { castManager.play() }
+
+        system.seekBack()
+        idle()
+        coVerify(exactly = 1) { castManager.skipBy(-15) }
     }
 
     /** What Android Auto does: ask for a book by its id. */

@@ -57,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +91,10 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
     @Inject
     lateinit var castManager: com.sappho.audiobooks.cast.CastManager
+
+    /** For the buttons outside the app: they too go to the receiver while casting. */
+    @Inject
+    lateinit var playbackController: PlaybackController
 
     @Inject
     lateinit var networkMonitor: com.sappho.audiobooks.util.NetworkMonitor
@@ -193,9 +198,9 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     private inner class NotificationActionReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                ACTION_SKIP_FORWARD -> skipForward()
-                ACTION_SKIP_BACKWARD -> skipBackward()
-                ACTION_PLAY_PAUSE -> togglePlayPause()
+                ACTION_SKIP_FORWARD -> playbackController.skipForward()
+                ACTION_SKIP_BACKWARD -> playbackController.skipBackward()
+                ACTION_PLAY_PAUSE -> playbackController.togglePlayPause()
             }
         }
     }
@@ -227,10 +232,12 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         // Play/pause from a headset, the lock screen or Android Auto while a
         // cast session is active controls the receiver; the phone must not
-        // start a second copy of the audio.
+        // start a second copy of the audio. The system only sees the phone's
+        // paused player and so always asks to play: that has to pause as well.
+        // (From Android 13 on, that is also what the notification's button does.)
         override fun play() {
             if (castManager.isCasting()) {
-                serviceScope.launch { castManager.play() }
+                playbackController.togglePlayPause()
             } else {
                 resume()
             }
@@ -238,11 +245,20 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         override fun pause() {
             if (castManager.isCasting()) {
-                serviceScope.launch { castManager.pause() }
+                // Pausing is a toggle on some receivers
+                if (castManager.isPlaying.value) playbackController.togglePlayPause()
             } else {
                 resumeJob?.cancel()
                 super.pause()
             }
+        }
+
+        override fun seekBack() {
+            if (castManager.isCasting()) playbackController.skipBackward() else super.seekBack()
+        }
+
+        override fun seekForward() {
+            if (castManager.isCasting()) playbackController.skipForward() else super.seekForward()
         }
 
         override fun seekToPrevious() {
@@ -281,6 +297,12 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         initializePlayer()
         registerNotificationActionReceiver()
+        // The notification's button shows what the receiver does
+        serviceScope.launch {
+            castManager.isPlaying.drop(1).collect {
+                if ((player?.mediaItemCount ?: 0) > 0) updateNotification()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1831,7 +1853,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val isPlaying = player?.isPlaying == true
+        val isPlaying = if (castManager.isCasting()) castManager.isPlaying.value else player?.isPlaying == true
         val playPauseIcon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
         val playPauseText = if (isPlaying) "Pause" else "Play"
 
