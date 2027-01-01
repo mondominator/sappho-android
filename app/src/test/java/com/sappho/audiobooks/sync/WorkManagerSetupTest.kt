@@ -6,12 +6,16 @@ import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
+import androidx.work.WorkManager
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.truth.Truth.assertThat
 import com.sappho.audiobooks.SapphoApplication
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -60,11 +64,34 @@ class WorkManagerSetupTest {
     fun `worker succeeds when everything synced`() = runTest {
         val replayer = mockk<PendingProgressReplayer>()
         coEvery { replayer.replayAll() } returns PendingProgressReplayer.Result(synced = 2, dropped = 0, retryable = 0)
+        every { replayer.hasWaiting() } returns false
         val worker = TestListenableWorkerBuilder<ProgressSyncWorker>(context)
             .setWorkerFactory(factoryFor(replayer))
             .build()
 
         assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.success())
+    }
+
+    @Test
+    fun `what was queued during a run is sent by that run`() = runTest {
+        val replayer = mockk<PendingProgressReplayer>()
+        coEvery { replayer.replayAll() } returns PendingProgressReplayer.Result(synced = 1, dropped = 0, retryable = 0)
+        every { replayer.hasWaiting() } returns true
+        TestListenableWorkerBuilder<ProgressSyncWorker>(context).setWorkerFactory(factoryFor(replayer)).build().doWork()
+
+        coVerify(exactly = 2) { replayer.replayAll() }
+    }
+
+    @Test
+    fun `hours offline leave one waiting job, and a reachable server replaces it`() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        fun jobs() = WorkManager.getInstance(context).getWorkInfosForUniqueWork("progress_sync").get()
+
+        repeat(50) { ProgressSyncWorker.enqueue(context) }
+        val waiting = jobs().single()
+
+        ProgressSyncWorker.enqueue(context, now = true)
+        assertThat(jobs().single().id).isNotEqualTo(waiting.id)
     }
 
     private fun factoryFor(replayer: PendingProgressReplayer) = object : WorkerFactory() {

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,7 +43,9 @@ data class PendingProgress(
     val position: Int,
     val timestamp: Long,
     /** Account the position was recorded under. Null = legacy entry (pre-0.9.88). */
-    val accountKey: String? = null
+    val accountKey: String? = null,
+    /** 1 when the book was finished here. [position] is then where it is listened to again. */
+    val completed: Int = 0
 )
 
 @Singleton
@@ -79,6 +82,10 @@ class DownloadManager @Inject constructor(
     // Pending progress for the signed-in account, keyed by book id.
     private val _pendingProgress = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
     val pendingProgress: StateFlow<Map<Int, PendingProgress>> = _pendingProgress
+
+    // The place the server was last known to have, by account and book. Kept
+    // while the app runs: a different one means the book went on elsewhere.
+    private val serverPlaces = ConcurrentHashMap<Pair<String?, Int>, Int>()
 
     // Serialize JSON metadata file writes: DownloadService and this class can
     // both trigger saves concurrently, and unsynchronized writes could leave
@@ -124,6 +131,8 @@ class DownloadManager @Inject constructor(
         publishVisible()
     }
 
+    // Called from several threads: the last one in has to see everything.
+    @Synchronized
     private fun publishVisible() {
         val account = currentAccount()
         _downloadedBooks.value = if (account == null) emptyList()
@@ -397,28 +406,35 @@ class DownloadManager @Inject constructor(
     /**
      * Queue a position for later sync, tagged with the signed-in account. With
      * no account (logged out) there is nobody to sync it to, so it is dropped.
+     * A book that waits to be reported as finished stays that.
      */
-    fun saveOfflineProgress(audiobookId: Int, position: Int) {
+    fun saveOfflineProgress(audiobookId: Int, position: Int) = queue(audiobookId, position, finished = false)
+
+    /** Queue that the book was finished. Like on the server, it is back at the start then. */
+    fun saveOfflineFinished(audiobookId: Int) = queue(audiobookId, position = 0, finished = true)
+
+    private fun queue(audiobookId: Int, position: Int, finished: Boolean) {
         val account = currentAccount()
         if (account == null) {
             Log.w(TAG, "Not queueing progress for book $audiobookId: no signed-in account")
             return
         }
         Log.d(TAG, "Saving offline progress for book $audiobookId: position $position")
-        val pending = PendingProgress(
-            audiobookId = audiobookId,
-            position = position,
-            timestamp = System.currentTimeMillis(),
-            accountKey = account
-        )
         allPending.update { list ->
-            list.filterNot { it.audiobookId == audiobookId && it.accountKey == account } + pending
+            val (replaced, others) = list.partition { it.audiobookId == audiobookId && it.accountKey == account }
+            others + PendingProgress(
+                audiobookId = audiobookId,
+                position = position,
+                timestamp = System.currentTimeMillis(),
+                accountKey = account,
+                completed = if (finished || replaced.any { it.completed == 1 }) 1 else 0
+            )
         }
         savePendingProgress()
         publishVisible()
 
         // Also update the audiobook's progress in the downloaded book metadata
-        updateDownloadedBookProgress(audiobookId, position)
+        updateDownloadedBookProgress(audiobookId, position, completed = if (finished) 1 else null)
 
         // Trigger background sync if we have network
         triggerSyncIfOnline()
@@ -430,9 +446,40 @@ class DownloadManager @Inject constructor(
     }
 
     /**
-     * Remove a queued position after the server confirmed it (or deliberately
-     * ignored it as stale). Only the signed-in account's entry is touched.
+     * The server has [position] from the player, so nothing older needs to wait.
+     * That the book was finished is not in there and stays queued, now with this
+     * position so that sending it doesn't move the book.
      */
+    fun onPlaceSaved(audiobookId: Int, position: Int, isReplay: Boolean = false) {
+        if (isReplay) onReplayed(currentAccount(), audiobookId, position) else onServerPlace(audiobookId, position)
+        val waiting = _pendingProgress.value[audiobookId] ?: return
+        if (waiting.completed == 1) {
+            allPending.update { list -> list.map { if (it == waiting) it.copy(position = position) else it } }
+            savePendingProgress()
+            publishVisible()
+        } else {
+            clearPendingProgress(audiobookId)
+        }
+    }
+
+    /** What the server was last known to have, or null. */
+    fun knownServerPlace(audiobookId: Int): Int? = serverPlaces[currentAccount() to audiobookId]
+
+    fun onServerPlace(audiobookId: Int, position: Int) {
+        serverPlaces[currentAccount() to audiobookId] = position
+    }
+
+    /** The server took the entry, or ignored it because it has a further place. */
+    fun onReplayed(entry: PendingProgress) {
+        if (entry.completed == 1) serverPlaces[entry.accountKey to entry.audiobookId] = entry.position
+        else onReplayed(entry.accountKey, entry.audiobookId, entry.position)
+    }
+
+    private fun onReplayed(account: String?, audiobookId: Int, position: Int) {
+        serverPlaces.computeIfPresent(account to audiobookId) { _, known -> maxOf(known, position) }
+    }
+
+    /** Remove whatever is queued for the book. Only the signed-in account's entry is touched. */
     fun clearPendingProgress(audiobookId: Int) {
         val account = currentAccount() ?: return
         Log.d(TAG, "Clearing pending progress for book $audiobookId")
@@ -442,11 +489,12 @@ class DownloadManager @Inject constructor(
     }
 
     /**
-     * The finished mark came off and the server put the book back to [position]:
+     * The finished mark came off, or the progress was cleared, and the server has the book at [position]:
      * drop what was queued before that, and bring the downloaded copy in line.
      */
     fun onFinishedMarkRemoved(audiobookId: Int, position: Int) {
         clearPendingProgress(audiobookId)
+        onServerPlace(audiobookId, position)
         updateDownloadedBookProgress(audiobookId, position, completed = 0)
     }
 

@@ -125,13 +125,6 @@ interface SapphoApi {
         @Body request: ProgressUpdateRequest
     ): Response<Unit>
 
-    // Mark Finished - sends position: 0, completed: 1
-    @POST("api/audiobooks/{id}/progress")
-    suspend fun markFinished(
-        @Path("id") audiobookId: Int,
-        @Body request: ProgressUpdateRequest = ProgressUpdateRequest(0, 1, "stopped")
-    ): Response<Unit>
-
     /** Takes the finished mark off again. Answers where the book is then: the place it was at before. */
     @DELETE("api/audiobooks/{id}/finished")
     suspend fun removeFinished(@Path("id") audiobookId: Int): Response<com.sappho.audiobooks.domain.model.Progress>

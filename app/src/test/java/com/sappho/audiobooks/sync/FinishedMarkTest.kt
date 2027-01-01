@@ -82,4 +82,25 @@ class FinishedMarkTest {
         verify(exactly = 0) { downloads.onFinishedMarkRemoved(any(), any()) }
         assertThat(playerState.currentPosition.value).isEqualTo(3_600)
     }
+
+    @Test
+    fun `cleared progress is forgotten here too`() = runTest {
+        load(7)
+        coEvery { api.clearProgress(7) } returns Response.success(Unit)
+
+        assertThat(mark.clearProgress(7)).isTrue()
+
+        verify { downloads.onFinishedMarkRemoved(7, 0) }
+        verify { controller.pauseAt(0) }
+        assertThat(playerState.currentPosition.value).isEqualTo(0)
+    }
+
+    @Test
+    fun `progress the server did not clear stays here`() = runTest {
+        load(7)
+        coEvery { api.clearProgress(7) } returns Response.error(500, "".toResponseBody())
+
+        assertThat(mark.clearProgress(7)).isFalse()
+        verify(exactly = 0) { downloads.onFinishedMarkRemoved(any(), any()) }
+    }
 }

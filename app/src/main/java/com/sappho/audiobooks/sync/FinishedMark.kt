@@ -8,7 +8,7 @@ import com.sappho.audiobooks.service.PlayerState
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Takes the finished mark off a book: on the server, and in everything this phone remembers of it. */
+/** Takes the finished mark or the progress off a book: on the server, and in everything this phone remembers of it. */
 @Singleton
 class FinishedMark @Inject constructor(
     private val api: SapphoApi,
@@ -20,15 +20,26 @@ class FinishedMark @Inject constructor(
     suspend fun remove(audiobookId: Int): Progress? {
         val response = api.removeFinished(audiobookId)
         val progress = response.body()?.takeIf { response.isSuccessful } ?: return null
-        downloadManager.onFinishedMarkRemoved(audiobookId, progress.position)
+        bringBack(audiobookId, progress.position)
+        return progress
+    }
 
-        // A player left at the end of the book would finish it again on the
-        // next play. One that is playing keeps its own place.
+    /** Forgets how far the book was listened to. False when the server refused. */
+    suspend fun clearProgress(audiobookId: Int): Boolean {
+        if (!api.clearProgress(audiobookId).isSuccessful) return false
+        bringBack(audiobookId, 0)
+        return true
+    }
+
+    private fun bringBack(audiobookId: Int, position: Int) {
+        downloadManager.onFinishedMarkRemoved(audiobookId, position)
+
+        // A waiting player would put its old place back on the next play (at the
+        // end of the book, finish it again). One that is playing keeps its place.
         val isPlaying = if (playbackController.isCasting()) playbackController.castIsPlaying else playerState.isPlaying
         if (playerState.currentAudiobook.value?.id == audiobookId && !isPlaying.value) {
-            playbackController.pauseAt(progress.position.toLong())
-            playerState.updatePosition(progress.position.toLong())
+            playbackController.pauseAt(position.toLong())
+            playerState.updatePosition(position.toLong())
         }
-        return progress
     }
 }

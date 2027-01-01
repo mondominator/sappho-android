@@ -54,7 +54,7 @@ fun MinimizedPlayerBar(
     serverUrl: String?,
     playbackController: PlaybackController,
     onExpand: () -> Unit,
-    onRestartPlayback: (audiobookId: Int, position: Int) -> Unit = { _, _ -> }
+    onRestartPlayback: (audiobookId: Int) -> Unit = {}
 ) {
     val audiobook by playerState.currentAudiobook.collectAsStateWithLifecycle()
     val localIsPlaying by playerState.isPlaying.collectAsStateWithLifecycle()
@@ -470,13 +470,8 @@ fun MinimizedPlayerBar(
                                     val playerHandled = playbackController.togglePlayPause()
                                     if (!playerHandled) {
                                         // Service is null or player is null (killed after vehicle disconnect, etc.)
-                                        // Restart playback from current position or saved progress
-                                        val position = if (currentPosition > 0) {
-                                            currentPosition.toInt()
-                                        } else {
-                                            book.progress?.position ?: 0
-                                        }
-                                        onRestartPlayback(book.id, position)
+                                        // Restart playback from the saved progress
+                                        onRestartPlayback(book.id)
                                     }
                                 }
                             },

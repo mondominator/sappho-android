@@ -324,6 +324,46 @@ class DownloadManagerTest {
         assertThat(progress.position to progress.completed).isEqualTo(1_200 to 0)
     }
 
+    @Test
+    fun `a book finished offline stays finished whatever is played after`() {
+        val file = File(tmp.root, "book.m4b").apply { writeText("x") }
+        downloadManager.saveDownloadedBook(createSampleAudiobook(7), file.absolutePath, 1, emptyList())
+        downloadManager.saveOfflineProgress(7, 3_500)
+
+        downloadManager.saveOfflineFinished(7)
+        assertThat(newManager().getPendingProgressList().single().let { it.position to it.completed }).isEqualTo(0 to 1)
+        assertThat(newManager().getDownloadedBook(7)!!.audiobook.progress!!.completed).isEqualTo(1)
+
+        downloadManager.saveOfflineProgress(7, 90) // listening again, still offline
+        assertThat(downloadManager.getPendingProgressList().single().let { it.position to it.completed }).isEqualTo(90 to 1)
+
+        downloadManager.onPlaceSaved(7, 120) // the server has the place, not that it was finished
+        assertThat(downloadManager.getPendingProgressList().single().let { it.position to it.completed }).isEqualTo(120 to 1)
+    }
+
+    @Test
+    fun `a place the server has does not wait any more`() {
+        downloadManager.saveOfflineProgress(7, 3_500)
+        downloadManager.onPlaceSaved(7, 3_510)
+        assertThat(newManager().getPendingProgressList()).isEmpty()
+    }
+
+    @Test
+    fun `what the server has is remembered, and a replay never takes it back`() {
+        downloadManager.onReplayed(PendingProgress(7, 3_000, timestamp = 1, accountKey = account))
+        assertThat(downloadManager.knownServerPlace(7)).isNull() // it may have a further one
+
+        downloadManager.onPlaceSaved(7, 3_600)
+        downloadManager.onReplayed(PendingProgress(7, 3_100, timestamp = 1, accountKey = account))
+        downloadManager.onPlaceSaved(7, 3_200, isReplay = true)
+        assertThat(downloadManager.knownServerPlace(7)).isEqualTo(3_600)
+        downloadManager.onReplayed(PendingProgress(7, 4_000, timestamp = 1, accountKey = account))
+        assertThat(downloadManager.knownServerPlace(7)).isEqualTo(4_000)
+
+        account = "https://server-b#1"
+        assertThat(downloadManager.knownServerPlace(7)).isNull()
+    }
+
     private fun createSampleAudiobook(id: Int): Audiobook {
         return Audiobook(
             id = id,

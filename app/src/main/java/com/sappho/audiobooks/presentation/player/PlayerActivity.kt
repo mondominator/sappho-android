@@ -1,5 +1,6 @@
 package com.sappho.audiobooks.presentation.player
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -95,7 +96,7 @@ class PlayerActivity : ComponentActivity() {
         // the book that is already playing/casting instead of closing at once.
         val currentBookId = playerState.currentAudiobook.value?.id
         val audiobookId = intent.getIntExtra("AUDIOBOOK_ID", currentBookId ?: -1)
-        val startPosition = intent.getIntExtra("START_POSITION", 0)
+        val startPosition = startPositionOf(intent)
         val fromMinimized = intent.getBooleanExtra("FROM_MINIMIZED", !intent.hasExtra("AUDIOBOOK_ID"))
 
         if (audiobookId == -1) {
@@ -116,6 +117,18 @@ class PlayerActivity : ComponentActivity() {
     }
 
 
+    companion object {
+        /** Plays a book from [position] seconds, or from its saved progress when that is null. */
+        fun playIntent(context: Context, audiobookId: Int, position: Int? = null): Intent =
+            Intent(context, PlayerActivity::class.java)
+                .putExtra("AUDIOBOOK_ID", audiobookId)
+                .apply { if (position != null) putExtra("START_POSITION", position) }
+
+        /** 0 is a place too: the first chapter starts there. */
+        internal fun startPositionOf(intent: Intent): Int? =
+            if (intent.hasExtra("START_POSITION")) intent.getIntExtra("START_POSITION", 0) else null
+    }
+
     private fun finishWithNoAnimation() {
         finish()
         // Disable the default activity transition animation
@@ -128,7 +141,7 @@ class PlayerActivity : ComponentActivity() {
 @Composable
 fun PlayerScreen(
     audiobookId: Int,
-    startPosition: Int,
+    startPosition: Int?,
     fromMinimized: Boolean,
     onMinimize: () -> Unit,
     @Suppress("UNUSED_PARAMETER") castHelper: CastHelper, // Kept for API compatibility; CastManager wraps it

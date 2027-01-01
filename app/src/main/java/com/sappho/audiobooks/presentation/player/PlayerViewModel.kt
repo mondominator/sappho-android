@@ -9,9 +9,11 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.domain.model.Chapter
 import com.sappho.audiobooks.domain.model.ListeningSession
+import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.service.AudioPlaybackService
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.ProgressPolicy
 import com.sappho.audiobooks.cast.CastHelper
 import com.sappho.audiobooks.cast.CastManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -34,10 +36,6 @@ class PlayerViewModel @Inject constructor(
     val playbackController: com.sappho.audiobooks.service.PlaybackController,
     private val downloadFreshnessChecker: com.sappho.audiobooks.download.DownloadFreshnessChecker
 ) : AndroidViewModel(application) {
-
-    companion object {
-        private const val STALENESS_THRESHOLD_MS = 30_000L
-    }
 
     private val _audiobook = MutableStateFlow<Audiobook?>(null)
     val audiobook: StateFlow<Audiobook?> = _audiobook
@@ -62,16 +60,22 @@ class PlayerViewModel @Inject constructor(
         _playerState.value = sharedPlayerState
     }
 
-    fun loadAndStartPlayback(audiobookId: Int, startPosition: Int) {
+    /**
+     * [startPosition] null means the saved progress, or [offlinePosition] when
+     * the server doesn't answer. 0 is the start of the book.
+     */
+    fun loadAndStartPlayback(audiobookId: Int, startPosition: Int?, offlinePosition: Int = 0) {
         viewModelScope.launch {
             var book: Audiobook? = null
-            var actualStartPosition = startPosition
+            // Where the book is by what the server says now
+            var onServer: Progress? = null
 
             // Try to load from server first
             try {
                 val response = api.getAudiobook(audiobookId)
                 if (response.isSuccessful) {
                     book = response.body()
+                    onServer = book?.progress
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -92,26 +96,23 @@ class PlayerViewModel @Inject constructor(
                 book = downloadedBook?.audiobook
             }
 
-            // If no explicit position was passed, use the book's saved progress
-            if (actualStartPosition == 0 && book?.progress != null) {
-                actualStartPosition = book.progress!!.position
-            }
-
             // Defense-in-depth: if we still have no position, fetch progress separately
-            if (actualStartPosition == 0 && book?.progress == null) {
+            if (startPosition == null && book?.progress == null) {
                 try {
                     val progressResponse = api.getProgress(audiobookId)
                     if (progressResponse.isSuccessful) {
-                        val progress = progressResponse.body()
-                        if (progress != null && progress.position > 0) {
-                            actualStartPosition = progress.position
-                        }
+                        onServer = progressResponse.body()
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                 }
             }
+
+            val actualStartPosition = startPosition
+                ?: offlinePosition.takeIf { it > 0 && onServer == null }
+                ?: savedPlace(audiobookId, onServer, book?.progress)
+            onServer?.let { downloadManager.onServerPlace(audiobookId, it.position) }
 
             _audiobook.value = book
 
@@ -151,13 +152,26 @@ class PlayerViewModel @Inject constructor(
 
                     val service = AudioPlaybackService.instance
                     if (service != null) {
-                        service.loadAndPlay(it, actualStartPosition)
+                        service.loadAndPlay(it, actualStartPosition, isConfirmed = startPosition != null || onServer != null)
                     } else {
                         android.util.Log.e("PlayerViewModel", "Failed to get AudioPlaybackService instance after ${retries * 100}ms")
                     }
                 }
             }
         }
+    }
+
+    /** Where the player stopped in the book, or 0 when it had another one. */
+    private fun placeHere(audiobookId: Int): Int =
+        if (sharedPlayerState.currentAudiobook.value?.id == audiobookId) sharedPlayerState.currentPosition.value.toInt() else 0
+
+    /** Where the book goes on: [stored] is what this phone has, for when the server didn't answer. */
+    private fun savedPlace(audiobookId: Int, onServer: Progress?, stored: Progress?): Int {
+        val waiting = downloadManager.pendingProgress.value[audiobookId]
+        val latest = ProgressPolicy.latestPlace(onServer ?: stored, waiting)
+        val here = placeHere(audiobookId)
+        if (onServer == null || latest?.completed == 1 || here == 0) return latest?.position ?: 0
+        return ProgressPolicy.placeToResume(here, null, downloadManager.knownServerPlace(audiobookId), onServer, waiting)
     }
 
     fun loadAudiobookDetails(audiobookId: Int) {
@@ -190,12 +204,15 @@ class PlayerViewModel @Inject constructor(
             try {
                 val response = api.getProgress(audiobookId)
                 if (!response.isSuccessful) return@launch
-                val progress = response.body() ?: return@launch
+                val onServer = response.body() ?: return@launch
+                val progress = ProgressPolicy.latestPlace(
+                    onServer,
+                    downloadManager.pendingProgress.value[audiobookId]
+                ) ?: return@launch
 
                 // Don't override display for completed books
                 if (progress.completed == 1) return@launch
 
-                val serverPosition = progress.position.toLong()
                 val localPosition = sharedPlayerState.currentPosition.value
                 val service = AudioPlaybackService.instance
 
@@ -205,6 +222,8 @@ class PlayerViewModel @Inject constructor(
                 // Service is dead — update PlayerState directly so UI shows
                 // correct position and play button restart uses the right value
                 if (service == null) {
+                    val serverPosition = savedPlace(audiobookId, onServer, stored = null).toLong()
+                    downloadManager.onServerPlace(audiobookId, onServer.position)
                     if (serverPosition > 0 && serverPosition != localPosition) {
                         sharedPlayerState.updatePosition(serverPosition)
                     }
@@ -221,10 +240,8 @@ class PlayerViewModel @Inject constructor(
                     return@launch
                 }
 
-                // Service alive but paused — seek if position differs by >2s
-                if (kotlin.math.abs(serverPosition - localPosition) > 2) {
-                    service.seekTo(serverPosition)
-                }
+                // Service alive but paused — it may still hold another book
+                if (sharedPlayerState.currentAudiobook.value?.id == audiobookId) service.catchUp(onServer)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -234,55 +251,32 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun togglePlayPauseWithGuard(audiobookId: Int) {
-        val service = AudioPlaybackService.instance
+        // A running service asks the server itself after a longer pause
+        if (AudioPlaybackService.instance?.togglePlayPause() == true) return
 
-        // Pause should always be immediate
-        if (service != null && service.isCurrentlyPlaying()) {
-            service.togglePlayPause()
-            return
-        }
-
-        // Check if state is stale
-        val lastActive = sharedPlayerState.lastActiveTimestamp.value
-        val isStale = lastActive == 0L ||
-            (System.currentTimeMillis() - lastActive) > STALENESS_THRESHOLD_MS
-
-        if (!isStale) {
-            // Recently active — safe to toggle immediately
-            val handled = service?.togglePlayPause() ?: false
-            if (!handled) {
-                loadAndStartPlayback(audiobookId, sharedPlayerState.currentPosition.value.toInt())
-            }
-            return
-        }
-
-        // Stale — fetch server progress first, then play
+        // The service was stopped — fetch server progress first, then play
         viewModelScope.launch {
-            var bestPosition = sharedPlayerState.currentPosition.value.toInt()
-
-            try {
-                val response = api.getProgress(audiobookId)
-                if (response.isSuccessful) {
-                    val progress = response.body()
-                    if (progress != null && progress.completed != 1 && progress.position > 0) {
-                        bestPosition = progress.position
-                    }
-                }
+            val here = placeHere(audiobookId)
+            val progress = try {
+                api.getProgress(audiobookId).takeIf { it.isSuccessful }?.body()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Network failed — use local position
+                null // Network failed — use local position
             }
-
-            val svc = AudioPlaybackService.instance
-            if (svc != null) {
-                if (kotlin.math.abs(bestPosition.toLong() - sharedPlayerState.currentPosition.value) > 2) {
-                    svc.seekTo(bestPosition.toLong())
-                }
-                svc.togglePlayPause()
-            } else {
-                loadAndStartPlayback(audiobookId, bestPosition)
+            if (progress == null) {
+                loadAndStartPlayback(audiobookId, null, offlinePosition = here)
+                return@launch
             }
+            val place = ProgressPolicy.placeToResume(
+                here = here,
+                saved = null,
+                known = downloadManager.knownServerPlace(audiobookId),
+                server = progress,
+                waiting = downloadManager.pendingProgress.value[audiobookId]
+            )
+            downloadManager.onServerPlace(audiobookId, progress.position)
+            loadAndStartPlayback(audiobookId, place.takeIf { it > 0 })
         }
     }
 

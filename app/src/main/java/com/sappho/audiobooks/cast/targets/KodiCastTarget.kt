@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -52,6 +54,9 @@ class KodiCastTarget(
 
     private val _lastError = MutableStateFlow<String?>(null)
     override val lastError: StateFlow<String?> = _lastError
+
+    private val _playedToEnd = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    override val playedToEnd: Flow<Unit> = _playedToEnd
 
     private var connectedDevice: CastDevice? = null
     private var pollingJob: Job? = null
@@ -289,6 +294,8 @@ class KodiCastTarget(
             // Get active player
             val playerId = getActivePlayerId(baseUrl)
             if (playerId == null) {
+                // Gone without a stop from here. CastManager knows if that was the end.
+                if (activePlayerId != null) _playedToEnd.tryEmit(Unit)
                 _isPlaying.value = false
                 activePlayerId = null
                 return

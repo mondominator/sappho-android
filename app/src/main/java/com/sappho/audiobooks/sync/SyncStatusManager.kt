@@ -68,8 +68,8 @@ class SyncStatusManager @Inject constructor(
     }
 
     private fun handleWorkInfoUpdate(workInfos: List<WorkInfo>?) {
-        // With APPEND_OR_REPLACE the unique-work chain can hold several runs;
-        // the newest is the one that reflects the current queue.
+        // A chain left by an older version can hold several runs; the newest is
+        // the one that reflects the current queue.
         val workInfo = workInfos?.lastOrNull()
         val isRunning = workInfo?.state == WorkInfo.State.RUNNING
 
@@ -84,7 +84,8 @@ class SyncStatusManager @Inject constructor(
                 // First observation after app launch - record the ID but
                 // don't show errors from stale WorkManager state. Only
                 // acknowledge success to clear any leftover UI state.
-                lastProcessedWorkRunId = workRunId
+                // One still waiting is heard of again when it is done.
+                if (workInfo.state.isFinished) lastProcessedWorkRunId = workRunId
                 if (workInfo.state == WorkInfo.State.SUCCEEDED) {
                     _lastSyncTime.value = System.currentTimeMillis()
                     updateSyncStatus(lastSyncSuccess = true)
@@ -157,7 +158,7 @@ class SyncStatusManager @Inject constructor(
         Log.d(TAG, "Manually triggering sync")
         // Clear any stale error from previous runs before starting new sync
         _syncStatus.value = _syncStatus.value.copy(errorMessage = null, errorTimestamp = null, lastSyncSuccess = true)
-        ProgressSyncWorker.enqueue(context)
+        ProgressSyncWorker.enqueue(context, now = true)
         updateSyncStatus()
     }
     

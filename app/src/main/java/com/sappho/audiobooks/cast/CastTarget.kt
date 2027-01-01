@@ -1,6 +1,8 @@
 package com.sappho.audiobooks.cast
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Protocol-agnostic interface for casting audio to external devices.
@@ -13,6 +15,9 @@ interface CastTarget {
     val currentPosition: StateFlow<Long>  // seconds
     val connectedDeviceName: StateFlow<String?>
     val lastError: StateFlow<String?>
+
+    /** The receiver stopped by itself at the end of what it played. Never, when it doesn't tell. */
+    val playedToEnd: Flow<Unit> get() = emptyFlow()
 
     suspend fun connect(device: CastDevice)
     suspend fun disconnect()

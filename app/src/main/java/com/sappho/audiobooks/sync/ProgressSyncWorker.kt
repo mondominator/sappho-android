@@ -27,7 +27,12 @@ class ProgressSyncWorker @AssistedInject constructor(
         private const val TAG = "ProgressSyncWorker"
         private const val WORK_NAME = "progress_sync"
 
-        fun enqueue(context: Context) {
+        /**
+         * One run sends the whole queue, so one waiting job is enough. [now] is
+         * for when the server is known to be reachable: it replaces a job that
+         * waits out its delay after a failure.
+         */
+        fun enqueue(context: Context, now: Boolean = false) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -44,9 +49,9 @@ class ProgressSyncWorker @AssistedInject constructor(
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     WORK_NAME,
-                    // Run after any in-flight sync instead of cancelling it
-                    // mid-request (REPLACE did); a failed chain is replaced.
-                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                    // Cancelling a run is harmless: an entry stays queued until the
+                    // server confirmed it, and sending it twice changes nothing.
+                    if (now) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                     workRequest
                 )
         }
@@ -54,7 +59,9 @@ class ProgressSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         return try {
-            val outcome = replayer.replayAll()
+            var outcome = replayer.replayAll()
+            // Queued while this run was sending: nothing else was scheduled for it.
+            if (!outcome.needsRetry && replayer.hasWaiting()) outcome = replayer.replayAll()
             Log.d(TAG, "Progress sync: ${outcome.synced} synced, ${outcome.dropped} dropped, ${outcome.retryable} to retry")
             // Unreachable server / 5xx: retry with backoff instead of FAILED,
             // which would strand the queue until something new is enqueued.

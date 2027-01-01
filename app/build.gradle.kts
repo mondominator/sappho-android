@@ -18,8 +18,8 @@ android {
         applicationId = "com.sappho.audiobooks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 121
-        versionName = "0.9.103"
+        versionCode = 122
+        versionName = "0.9.104"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

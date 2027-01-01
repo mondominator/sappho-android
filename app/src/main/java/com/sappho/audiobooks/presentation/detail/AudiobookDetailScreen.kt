@@ -1053,16 +1053,11 @@ fun AudiobookDetailScreen(
                             onClick = {
                                 if (!canPlay) return@Button
                                 playButtonHaptic()
-                                if (isThisBookLoaded) {
-                                    // Cast receiver when casting, else the local player
-                                    val playerHandled = viewModel.playbackController.togglePlayPause()
-                                    if (!playerHandled) {
-                                        val position = if (currentPosition > 0) currentPosition.toInt() else progress?.position
-                                        onPlayClick(book.id, position)
-                                    }
-                                } else {
-                                    onPlayClick(book.id, progress?.position)
-                                }
+                                // Cast receiver when casting, else the local player
+                                val playerHandled = isThisBookLoaded && viewModel.playbackController.togglePlayPause()
+                                // No position: what this screen knows can be old, the
+                                // player asks the server where the book is by now
+                                if (!playerHandled) onPlayClick(book.id, null)
                             },
                             enabled = canPlay,
                             modifier = Modifier

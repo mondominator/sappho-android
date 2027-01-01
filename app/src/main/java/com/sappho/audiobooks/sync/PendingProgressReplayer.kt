@@ -8,6 +8,8 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.download.PendingProgress
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,12 +33,23 @@ class PendingProgressReplayer @Inject constructor(
         val needsRetry: Boolean get() = retryable > 0
     }
 
-    /** Ends when somebody else signs in: the rest stays for the person it belongs to. */
-    suspend fun replayAll(): Result {
-        val session = authRepository.currentSession() ?: return Result(0, 0, 0)
-        val pending = downloadManager.getPendingProgressList().filter { it.accountKey == session.account }
-        return OneAccount.run(session) { replay(pending) }
+    // One at a time, or what one run has sent is sent again by the next.
+    private val running = Mutex()
+
+    /** Reports a book as finished: now if the server answers, otherwise once it does. */
+    suspend fun finish(audiobookId: Int): Result {
+        downloadManager.saveOfflineFinished(audiobookId)
+        return replayAll()
     }
+
+    /** Ends when somebody else signs in: the rest stays for the person it belongs to. */
+    suspend fun replayAll(): Result = running.withLock {
+        val session = authRepository.currentSession() ?: return@withLock Result(0, 0, 0)
+        val pending = downloadManager.getPendingProgressList().filter { it.accountKey == session.account }
+        OneAccount.run(session) { replay(pending) }
+    }
+
+    fun hasWaiting(): Boolean = downloadManager.getPendingProgressCount() > 0
 
     private suspend fun replay(pending: List<PendingProgress>): Result {
         var synced = 0
@@ -48,13 +61,14 @@ class PendingProgressReplayer @Inject constructor(
                     entry.audiobookId,
                     ProgressUpdateRequest(
                         position = entry.position,
-                        completed = 0,
-                        state = "paused",
+                        completed = entry.completed,
+                        state = if (entry.completed == 1) "stopped" else "paused",
                         isReplay = true
                     )
                 )
                 when {
                     response.isSuccessful -> {
+                        downloadManager.onReplayed(entry)
                         downloadManager.clearPendingProgressIfUnchanged(entry)
                         synced++
                     }
