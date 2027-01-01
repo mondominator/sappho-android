@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.sappho.audiobooks.presentation.components.BookSourceTag
 import com.sappho.audiobooks.presentation.components.CoverSourceTag
 import com.sappho.audiobooks.presentation.components.dimIfRemoteOffline
+import com.sappho.audiobooks.presentation.components.pickableCollections
 import com.sappho.audiobooks.presentation.theme.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -3351,7 +3352,7 @@ fun AllBooksView(
     // Batch add to collection dialog
     if (showBatchCollectionDialog) {
         SelectCollectionDialog(
-            collections = collections,
+            collections = pickableCollections(collections),
             onDismiss = { showBatchCollectionDialog = false },
             onSelect = { collectionId ->
                 viewModel.batchAddToCollection(collectionId) { _, message ->

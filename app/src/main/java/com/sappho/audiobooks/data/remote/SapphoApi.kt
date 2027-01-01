@@ -682,7 +682,13 @@ data class Collection(
     @com.google.gson.annotations.SerializedName("created_at")
     val createdAt: String?,
     @com.google.gson.annotations.SerializedName("updated_at")
-    val updatedAt: String?
+    val updatedAt: String?,
+    /** The owner lets everyone add to this public collection. Null from a server without the setting. */
+    @com.google.gson.annotations.SerializedName("allow_adds")
+    val allowAdds: Int? = null,
+    /** This person may add books. Null from an older server. */
+    @com.google.gson.annotations.SerializedName("can_add")
+    val canAdd: Int? = null
 )
 
 data class CollectionDetail(
@@ -701,7 +707,13 @@ data class CollectionDetail(
     @com.google.gson.annotations.SerializedName("created_at")
     val createdAt: String?,
     @com.google.gson.annotations.SerializedName("updated_at")
-    val updatedAt: String?
+    val updatedAt: String?,
+    /** The owner lets everyone add to this public collection. Null from a server without the setting. */
+    @com.google.gson.annotations.SerializedName("allow_adds")
+    val allowAdds: Int? = null,
+    /** This person may add books. Null from an older server. */
+    @com.google.gson.annotations.SerializedName("can_add")
+    val canAdd: Int? = null
 )
 
 /**
@@ -744,14 +756,19 @@ data class CreateCollectionRequest(
     val name: String,
     val description: String? = null,
     @com.google.gson.annotations.SerializedName("is_public")
-    val isPublic: Boolean = false
+    val isPublic: Boolean = false,
+    @com.google.gson.annotations.SerializedName("allow_adds")
+    val allowAdds: Boolean = false
 )
 
 data class UpdateCollectionRequest(
     val name: String,
     val description: String? = null,
     @com.google.gson.annotations.SerializedName("is_public")
-    val isPublic: Boolean? = null
+    val isPublic: Boolean? = null,
+    /** Null is left out of the JSON, so the server keeps what it has. */
+    @com.google.gson.annotations.SerializedName("allow_adds")
+    val allowAdds: Boolean? = null
 )
 
 data class AddToCollectionRequest(
@@ -767,7 +784,16 @@ data class CollectionForBook(
     val id: Int,
     val name: String,
     @com.google.gson.annotations.SerializedName("contains_book")
-    val containsBook: Int
+    val containsBook: Int,
+    /** The owner lets everyone add to this public collection. Null from a server without the setting. */
+    @com.google.gson.annotations.SerializedName("allow_adds")
+    val allowAdds: Int? = null,
+    /** This person may add books. Null from an older server. */
+    @com.google.gson.annotations.SerializedName("can_add")
+    val canAdd: Int? = null,
+    /** This person may take the book out of this collection. Null from an older server. */
+    @com.google.gson.annotations.SerializedName("can_remove")
+    val canRemove: Int? = null
 )
 
 // Upload Data Classes

@@ -40,7 +40,9 @@ data class Audiobook(
     // them null, which reads as "local and playable". Gson bypasses Kotlin
     // defaults, so neither field may be a non-null type.
     val source: BookSource? = null,
-    val available: Boolean? = null
+    val available: Boolean? = null,
+    /** Only among a collection's books: this person may take it out. Null from an older server. */
+    @SerializedName("can_remove") val canRemove: Int? = null
 ) {
     /** Mirrored from a linked server rather than stored on this one. */
     val isRemote: Boolean get() = source != null

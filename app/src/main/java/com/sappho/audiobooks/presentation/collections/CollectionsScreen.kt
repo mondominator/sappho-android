@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
@@ -46,6 +48,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.sappho.audiobooks.data.remote.Collection
+import com.sappho.audiobooks.presentation.components.AllowAddsSwitch
+import com.sappho.audiobooks.presentation.components.canManageCollection
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.presentation.wishlist.WishlistCard
 import com.sappho.audiobooks.presentation.wishlist.WishlistSettingsDialog
@@ -59,6 +63,7 @@ fun CollectionsScreen(
     onCollectionClick: (Int) -> Unit = {},
     onWishlistClick: () -> Unit = {},
     onBackClick: () -> Unit = {},
+    isAdmin: Boolean = false,
     viewModel: CollectionsViewModel = hiltViewModel(),
     wishlistViewModel: WishlistViewModel = hiltViewModel()
 ) {
@@ -296,28 +301,30 @@ fun CollectionsScreen(
                                 }
                             }
                             itemsIndexed(collections, key = { _, collection -> collection.id }) { index, collection ->
+                                // Selecting is for deleting, which other people's collections refuse
+                                val canSelect = canManageCollection(collection.isOwner, isAdmin)
                                 CollectionCard(
                                     collection = collection,
                                     serverUrl = serverUrl,
-                                    isEditMode = isEditMode,
+                                    isEditMode = isEditMode && canSelect,
                                     isSelected = selectedCollections.contains(collection.id),
                                     revealed = contentRevealed,
                                     index = index,
                                     onClick = {
                                         cardTapHaptic()
-                                        if (isEditMode) {
+                                        if (isEditMode && canSelect) {
                                             selectedCollections = if (selectedCollections.contains(collection.id)) {
                                                 selectedCollections - collection.id
                                             } else {
                                                 selectedCollections + collection.id
                                             }
-                                        } else {
+                                        } else if (!isEditMode) {
                                             onCollectionClick(collection.id)
                                         }
                                     },
                                     onLongClick = {
                                         mediumTapHaptic()
-                                        if (!isEditMode) {
+                                        if (!isEditMode && canSelect) {
                                             isEditMode = true
                                             selectedCollections = setOf(collection.id)
                                         }
@@ -335,8 +342,8 @@ fun CollectionsScreen(
             CreateCollectionDialog(
                 isCreating = isCreating,
                 onDismiss = { showCreateDialog = false },
-                onCreate = { name, description, isPublic ->
-                    viewModel.createCollection(name, description, isPublic) { success, _ ->
+                onCreate = { name, description, isPublic, allowAdds ->
+                    viewModel.createCollection(name, description, isPublic, allowAdds) { success, _ ->
                         if (success) {
                             showCreateDialog = false
                         }
@@ -702,14 +709,15 @@ private fun SkeletonCollectionGrid() {
 }
 
 @Composable
-private fun CreateCollectionDialog(
+internal fun CreateCollectionDialog(
     isCreating: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (String, String?, Boolean) -> Unit
+    onCreate: (name: String, description: String?, isPublic: Boolean, allowAdds: Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var isPublic by remember { mutableStateOf(false) }
+    var allowAdds by remember { mutableStateOf(true) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -724,6 +732,7 @@ private fun CreateCollectionDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(Spacing.L)
             ) {
                 Text(
@@ -789,7 +798,10 @@ private fun CreateCollectionDialog(
                     }
                     Switch(
                         checked = isPublic,
-                        onCheckedChange = { isPublic = it },
+                        onCheckedChange = {
+                            isPublic = it
+                            allowAdds = true
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = SapphoInfo,
@@ -797,6 +809,11 @@ private fun CreateCollectionDialog(
                             uncheckedTrackColor = SapphoProgressTrack
                         )
                     )
+                }
+
+                if (isPublic) {
+                    Spacer(modifier = Modifier.height(Spacing.S))
+                    AllowAddsSwitch(checked = allowAdds, onCheckedChange = { allowAdds = it })
                 }
 
                 Spacer(modifier = Modifier.height(Spacing.L))
@@ -810,7 +827,7 @@ private fun CreateCollectionDialog(
                     }
                     Spacer(modifier = Modifier.width(Spacing.XS))
                     Button(
-                        onClick = { onCreate(name, description.ifBlank { null }, isPublic) },
+                        onClick = { onCreate(name, description.ifBlank { null }, isPublic, allowAdds) },
                         enabled = name.isNotBlank() && !isCreating,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SapphoInfo

@@ -157,6 +157,7 @@ class AudiobookDetailViewModel @Inject constructor(
         com.sappho.audiobooks.presentation.components.BookCollectionsController(api, viewModelScope, TAG)
     val collections: StateFlow<List<Collection>> = bookCollectionsController.collections
     val bookCollections: StateFlow<Set<Int>> = bookCollectionsController.bookCollections
+    val lockedCollections: StateFlow<Set<Int>> = bookCollectionsController.lockedCollections
     val isLoadingCollections: StateFlow<Boolean> = bookCollectionsController.isLoadingCollections
 
     fun loadCollectionsForBook(bookId: Int) =
@@ -165,8 +166,8 @@ class AudiobookDetailViewModel @Inject constructor(
     fun toggleBookInCollection(collectionId: Int, bookId: Int) =
         bookCollectionsController.toggleBookInCollection(collectionId, bookId)
 
-    fun createCollectionAndAddBook(name: String, bookId: Int, isPublic: Boolean = false) =
-        bookCollectionsController.createCollectionAndAddBook(name, bookId, isPublic)
+    fun createCollectionAndAddBook(name: String, bookId: Int, isPublic: Boolean = false, allowAdds: Boolean = false) =
+        bookCollectionsController.createCollectionAndAddBook(name, bookId, isPublic, allowAdds)
 
     // AI Recap (Catch Up)
     private val _isAiConfigured = MutableStateFlow(false)

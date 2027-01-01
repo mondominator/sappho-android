@@ -60,11 +60,19 @@ class CollectionsViewModel @Inject constructor(
         }
     }
 
-    fun createCollection(name: String, description: String?, isPublic: Boolean = false, onResult: (Boolean, String) -> Unit) {
+    fun createCollection(
+        name: String,
+        description: String?,
+        isPublic: Boolean = false,
+        allowAdds: Boolean = false,
+        onResult: (Boolean, String) -> Unit
+    ) {
         viewModelScope.launch {
             _isCreating.value = true
             try {
-                val response = api.createCollection(CreateCollectionRequest(name, description, isPublic))
+                val response = api.createCollection(
+                    CreateCollectionRequest(name, description, isPublic, allowAdds = isPublic && allowAdds)
+                )
                 if (response.isSuccessful) {
                     loadCollections()
                     onResult(true, "Collection created")

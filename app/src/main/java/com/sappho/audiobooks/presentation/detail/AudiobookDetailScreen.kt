@@ -141,6 +141,7 @@ fun AudiobookDetailScreen(
 
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val bookCollections by viewModel.bookCollections.collectAsStateWithLifecycle()
+    val lockedCollections by viewModel.lockedCollections.collectAsStateWithLifecycle()
     val isLoadingCollections by viewModel.isLoadingCollections.collectAsStateWithLifecycle()
 
     // AI Recap (Catch Up)
@@ -1900,13 +1901,14 @@ fun AudiobookDetailScreen(
                 AddToCollectionDialog(
                     collections = collections,
                     bookCollections = bookCollections,
+                    lockedCollections = lockedCollections,
                     isLoading = isLoadingCollections,
                     onDismiss = { showCollectionsDialog = false },
                     onToggleCollection = { collectionId ->
                         viewModel.toggleBookInCollection(collectionId, book.id)
                     },
-                    onCreateCollection = { name, isPublic ->
-                        viewModel.createCollectionAndAddBook(name, book.id, isPublic)
+                    onCreateCollection = { name, isPublic, allowAdds ->
+                        viewModel.createCollectionAndAddBook(name, book.id, isPublic, allowAdds)
                     }
                 )
             }
