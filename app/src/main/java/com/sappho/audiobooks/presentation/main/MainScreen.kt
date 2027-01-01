@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sappho.audiobooks.presentation.player.PlayerActivity
 import com.sappho.audiobooks.presentation.theme.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -280,10 +281,8 @@ fun MainScreen(
                     onRestartPlayback = { audiobookId ->
                         // Service was killed (e.g., after vehicle disconnect)
                         // Start PlayerActivity which will restart playback
-                        val intent = android.content.Intent(context, com.sappho.audiobooks.presentation.player.PlayerActivity::class.java)
                         // No position: the player asks the server where the book is by now
-                        intent.putExtra("AUDIOBOOK_ID", audiobookId)
-                        context.startActivity(intent)
+                        context.startActivity(PlayerActivity.playIntent(context, audiobookId))
                     }
                 )
             }
@@ -465,10 +464,7 @@ fun MainScreen(
                     audiobookId = audiobookId,
                     onBackClick = { navController.navigateUp() },
                     onPlayClick = { id, position ->
-                        val intent = android.content.Intent(context, com.sappho.audiobooks.presentation.player.PlayerActivity::class.java)
-                        intent.putExtra("AUDIOBOOK_ID", id)
-                        intent.putExtra("START_POSITION", position ?: 0)
-                        context.startActivity(intent)
+                        context.startActivity(PlayerActivity.playIntent(context, id, position))
                     },
                     onAuthorClick = { author ->
                         navController.navigate(Screen.Library.createRoute(author = author))

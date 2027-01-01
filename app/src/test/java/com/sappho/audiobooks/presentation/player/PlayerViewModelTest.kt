@@ -292,12 +292,14 @@ class PlayerViewModelTest {
         coEvery { api.getAudiobook(1) } returns Response.success(book(1, Progress(position = 3_600, completed = 0)))
         every { castManager.isCasting() } returns true // no service to start in a unit test
 
-        viewModel.loadAndStartPlayback(1, 0)
+        viewModel.loadAndStartPlayback(1, null)
         viewModel.loadAndStartPlayback(1, 1_500)
+        viewModel.loadAndStartPlayback(1, 0) // the first chapter
         testDispatcher.scheduler.advanceUntilIdle()
 
         coVerify { castManager.castAudiobook(any(), any(), any(), 10_800) }
         coVerify { castManager.castAudiobook(any(), any(), any(), 1_500) }
+        coVerify { castManager.castAudiobook(any(), any(), any(), 0) }
     }
 
     // --- togglePlayPauseWithGuard tests ---

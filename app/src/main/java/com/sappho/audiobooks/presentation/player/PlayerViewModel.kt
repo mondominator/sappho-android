@@ -60,10 +60,11 @@ class PlayerViewModel @Inject constructor(
         _playerState.value = sharedPlayerState
     }
 
-    fun loadAndStartPlayback(audiobookId: Int, startPosition: Int) {
+    /** [startPosition] null means the saved progress. 0 is the start of the book. */
+    fun loadAndStartPlayback(audiobookId: Int, startPosition: Int?) {
         viewModelScope.launch {
             var book: Audiobook? = null
-            var actualStartPosition = startPosition
+            var actualStartPosition = startPosition ?: 0
 
             // Try to load from server first
             try {
@@ -91,12 +92,12 @@ class PlayerViewModel @Inject constructor(
             }
 
             // If no explicit position was passed, use the book's saved progress
-            if (actualStartPosition == 0 && book?.progress != null) {
+            if (startPosition == null && book?.progress != null) {
                 actualStartPosition = book.progress!!.position
             }
 
             // Defense-in-depth: if we still have no position, fetch progress separately
-            if (actualStartPosition == 0 && book?.progress == null) {
+            if (startPosition == null && book?.progress == null) {
                 try {
                     val progressResponse = api.getProgress(audiobookId)
                     if (progressResponse.isSuccessful) {
@@ -112,7 +113,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             // Listened to offline and not sent yet
-            if (startPosition == 0) {
+            if (startPosition == null) {
                 actualStartPosition = ProgressPolicy.latestPlace(
                     Progress(position = actualStartPosition, completed = 0),
                     downloadManager.pendingProgress.value[audiobookId]
@@ -261,7 +262,7 @@ class PlayerViewModel @Inject constructor(
                     saved = null,
                     server = progress,
                     waiting = downloadManager.pendingProgress.value[audiobookId]
-                )
+                ).takeIf { it > 0 }
             )
         }
     }
