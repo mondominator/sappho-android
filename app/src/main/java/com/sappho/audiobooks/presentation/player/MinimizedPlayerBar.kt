@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.sappho.audiobooks.service.PlaybackController
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.ProgressPolicy
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,8 +76,12 @@ fun MinimizedPlayerBar(
 
     // Update slider position from playback when not seeking
     LaunchedEffect(currentPosition, duration, isUserSeeking) {
-        if (!isUserSeeking && duration > 0) {
-            sliderPosition = (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+        if (!isUserSeeking) {
+            sliderPosition = if (duration > 0) {
+                (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
         }
     }
 
@@ -147,11 +152,12 @@ fun MinimizedPlayerBar(
                         .padding(horizontal = 8.dp)
                         .pointerInput(duration) {
                             detectTapGestures { offset ->
-                                if (sliderWidth > 0 && duration > 0) {
+                                if (sliderWidth > 0) {
                                     val newProgress = (offset.x / sliderWidth).coerceIn(0f, 1f)
-                                    sliderPosition = newProgress
-                                    val seekPosition = (newProgress * duration).toLong()
-                                    playbackController.seekTo(seekPosition)
+                                    ProgressPolicy.seekTargetSeconds(newProgress, duration)?.let {
+                                        sliderPosition = newProgress
+                                        playbackController.seekTo(it)
+                                    }
                                 }
                             }
                         }
@@ -160,11 +166,12 @@ fun MinimizedPlayerBar(
                                 onDragStart = { isUserSeeking = true },
                                 onDragEnd = {
                                     isUserSeeking = false
-                                    val seekPosition = (sliderPosition * duration).toLong()
-                                    playbackController.seekTo(seekPosition)
+                                    ProgressPolicy.seekTargetSeconds(sliderPosition, duration)
+                                        ?.let(playbackController::seekTo)
                                 },
+                                onDragCancel = { isUserSeeking = false },
                                 onHorizontalDrag = { _, dragAmount ->
-                                    if (sliderWidth > 0) {
+                                    if (sliderWidth > 0 && duration > 0) {
                                         val delta = dragAmount / sliderWidth
                                         sliderPosition = (sliderPosition + delta).coerceIn(0f, 1f)
                                     }

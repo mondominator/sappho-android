@@ -1,6 +1,7 @@
 package com.sappho.audiobooks.service
 
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.sync.ProgressPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
@@ -48,6 +49,10 @@ class PlayerState @Inject constructor() {
     }
 
     fun updateAudiobook(audiobook: Audiobook?) {
+        // The length of the book before says nothing about this one.
+        if (audiobook?.id != _currentAudiobook.value?.id) {
+            _duration.value = ProgressPolicy.bookLengthSeconds(0, audiobook?.duration)
+        }
         _currentAudiobook.value = audiobook
     }
 

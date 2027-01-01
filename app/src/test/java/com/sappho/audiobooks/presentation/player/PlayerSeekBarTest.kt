@@ -146,6 +146,23 @@ class PlayerSeekBarTest {
     }
 
     @Test
+    fun `a drag or tap does nothing while the length is unknown`() {
+        duration = 0L
+        position = 300f
+        show()
+
+        touch {
+            down(percentOffset(0.05f, 0.5f))
+            slide(0.05f, 0.5f)
+            up()
+        }
+        touch { click() }
+
+        assertThat(changes).isEmpty()
+        assertThat(finished).isEmpty()
+    }
+
+    @Test
     fun `playback does not pull the thumb away during a drag`() {
         isPlaying = false
         show()
