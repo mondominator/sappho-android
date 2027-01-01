@@ -9,6 +9,7 @@ import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
 import com.google.android.gms.cast.MediaQueueItem
+import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastButtonFactory
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
@@ -17,7 +18,10 @@ import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.presentation.theme.Timing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
@@ -53,22 +57,41 @@ class CastHelper @Inject constructor(
     private var pendingCoverUrl: String? = null
     private var pendingPosition: Long = 0
 
-    private val remoteMediaClientCallback = object : RemoteMediaClient.Callback() {
-        override fun onStatusUpdated() {
-            val remoteMediaClient = getCastSession()?.remoteMediaClient
-            val isPlaying = remoteMediaClient?.isPlaying ?: false
-            val position = remoteMediaClient?.approximateStreamPosition?.div(1000) ?: 0L
-            _isPlaying.value = isPlaying
-            _currentPosition.value = position
-        }
+    private val _playedToEnd = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val playedToEnd: Flow<Unit> = _playedToEnd
 
-        override fun onMetadataUpdated() {
-            val remoteMediaClient = getCastSession()?.remoteMediaClient
-            val isPlaying = remoteMediaClient?.isPlaying ?: false
-            val position = remoteMediaClient?.approximateStreamPosition?.div(1000) ?: 0L
-            _isPlaying.value = isPlaying
-            _currentPosition.value = position
+    // The receiver repeats its status; the end is only reported once per load.
+    private var endReported = false
+
+    private val remoteMediaClientCallback = object : RemoteMediaClient.Callback() {
+        override fun onStatusUpdated() = readReceiver()
+        override fun onMetadataUpdated() = readReceiver()
+    }
+
+    // The receiver sends a status only when something changes. In between, the
+    // position is estimated here, or it would stand still while casting.
+    private val progressListener = RemoteMediaClient.ProgressListener { progressMs, _ ->
+        if (progressMs > 0) _currentPosition.value = progressMs / 1000
+    }
+
+    private fun readReceiver() {
+        val remoteMediaClient = getCastSession()?.remoteMediaClient
+        // Before the change to "not playing", which makes CastManager report a pause
+        if (!endReported &&
+            remoteMediaClient?.playerState == MediaStatus.PLAYER_STATE_IDLE &&
+            remoteMediaClient.idleReason == MediaStatus.IDLE_REASON_FINISHED
+        ) {
+            endReported = true
+            _playedToEnd.tryEmit(Unit)
         }
+        _isPlaying.value = remoteMediaClient?.isPlaying ?: false
+        _currentPosition.value = remoteMediaClient?.approximateStreamPosition?.div(1000) ?: 0L
+    }
+
+    private fun listenTo(remoteMediaClient: RemoteMediaClient) {
+        // Both ignore a listener they already have
+        remoteMediaClient.registerCallback(remoteMediaClientCallback)
+        remoteMediaClient.addProgressListener(progressListener, Timing.POLL_INTERVAL_MS)
     }
 
     private val sessionManagerListener = object : SessionManagerListener<CastSession> {
@@ -84,7 +107,7 @@ class CastHelper @Inject constructor(
             android.util.Log.d("CastHelper", ">>> onSessionStarted: CONNECTED TO device='$deviceName' deviceId='$deviceId' sessionId='$sessionId'")
             _isConnected.value = true
             _connectedDeviceName.value = deviceName
-            session.remoteMediaClient?.registerCallback(remoteMediaClientCallback)
+            session.remoteMediaClient?.let { listenTo(it) }
 
             // Load pending media if any
             loadPendingMedia()
@@ -108,6 +131,8 @@ class CastHelper @Inject constructor(
             _isConnected.value = false
             _connectedDeviceName.value = null
             _isPlaying.value = false
+            // The next session may be for another book
+            _currentPosition.value = 0L
         }
 
         override fun onSessionResuming(session: CastSession, sessionId: String) {
@@ -120,7 +145,7 @@ class CastHelper @Inject constructor(
             android.util.Log.d("CastHelper", ">>> onSessionResumed: RECONNECTED TO device='$deviceName' wasSuspended=$wasSuspended")
             _isConnected.value = true
             _connectedDeviceName.value = deviceName
-            session.remoteMediaClient?.registerCallback(remoteMediaClientCallback)
+            session.remoteMediaClient?.let { listenTo(it) }
         }
 
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
@@ -493,8 +518,8 @@ class CastHelper @Inject constructor(
                 return
             }
 
-            // Register callback to listen for Cast state changes
-            remoteMediaClient.registerCallback(remoteMediaClientCallback)
+            // Listen for Cast state changes
+            listenTo(remoteMediaClient)
 
             // SECURITY NOTE: Auth token must be passed as a URL query parameter because
             // the Chromecast receiver app fetches the media URL directly. The Cast SDK does
@@ -539,6 +564,7 @@ class CastHelper @Inject constructor(
             loadRequest.setResultCallback { result ->
                 if (result.status.isSuccess) {
                     // Update the playing state immediately
+                    endReported = false
                     _isPlaying.value = true
                 } else {
                     android.util.Log.e("CastHelper", "Failed to load media: statusCode=${result.status.statusCode}, statusMessage=${result.status.statusMessage}")

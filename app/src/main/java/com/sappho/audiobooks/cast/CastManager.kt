@@ -2,6 +2,7 @@ package com.sappho.audiobooks.cast
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.mediarouter.media.MediaRouter
 import com.sappho.audiobooks.cast.discovery.MdnsDiscovery
@@ -16,8 +17,11 @@ import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.presentation.theme.Timing
+import com.sappho.audiobooks.service.AudioPlaybackService
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.PendingProgressReplayer
 import com.sappho.audiobooks.sync.ProgressPolicy
+import com.sappho.audiobooks.sync.SavedPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -46,12 +51,14 @@ class CastManager @Inject constructor(
     private val castHelper: CastHelper,
     private val api: SapphoApi,
     private val playerState: PlayerState,
-    private val downloadManager: DownloadManager
+    private val downloadManager: DownloadManager,
+    private val pendingProgressReplayer: PendingProgressReplayer
 ) {
     companion object {
         private const val TAG = "CastManager"
         private const val KODI_SEARCH_TARGET = "urn:schemas-upnp-org:device:MediaRenderer:1"
         private const val AIRPLAY_SERVICE_TYPE = "_airplay._tcp."
+        private const val SETTLE_MS = 5_000L
     }
 
     // Local network HTTP client (no auth interceptor)
@@ -100,9 +107,14 @@ class CastManager @Inject constructor(
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private var progressJob: Job? = null
-    private var lastReportedPosition: Long = -1
+    private var lastReported: SavedPlace? = null
     // Last position seen while connected, handed back to the local player on disconnect.
     private var lastCastPosition: Long = 0
+    // Just after loading a book the receiver can still tell the place of the one
+    // before it. Nothing it says until then (elapsed time) is used.
+    private var settledAt = 0L
+    // The book was heard out: what the receiver still says is not a new place.
+    private var ended = false
 
     init {
         observeCastProgress()
@@ -290,6 +302,8 @@ class CastManager @Inject constructor(
             return
         }
 
+        onBookLoading(audiobook, positionSeconds)
+
         Log.d(TAG, "castAudiobook: protocol=$protocol, title=${audiobook.title}, " +
                 "streamUrl=$streamUrl, position=$positionSeconds")
 
@@ -381,12 +395,8 @@ class CastManager @Inject constructor(
             _isPlaying.collect { playing ->
                 progressJob?.cancel()
                 if (playing) {
-                    progressJob = scope.launch {
-                        while (isActive) {
-                            delay(Timing.SYNC_INTERVAL_MS)
-                            reportCastProgress("playing")
-                        }
-                    }
+                    ended = false
+                    startReporting()
                 } else if (_isConnected.value) {
                     reportCastProgress("paused")
                 }
@@ -394,19 +404,68 @@ class CastManager @Inject constructor(
         }
         scope.launch {
             _currentPosition.collect { pos ->
-                if (_isConnected.value && pos > 0) lastCastPosition = pos
+                if (_isConnected.value && pos > 0 && !ended && isSettled()) lastCastPosition = pos
             }
         }
     }
 
-    internal suspend fun reportCastProgress(state: String) {
+    private fun startReporting() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            while (isActive) {
+                delay(Timing.SYNC_INTERVAL_MS)
+                reportCastProgress("playing")
+            }
+        }
+    }
+
+    private fun isSettled() = SystemClock.elapsedRealtime() >= settledAt
+
+    /** Another book goes to the receiver: save the place in the one before, and start afresh. */
+    private fun onBookLoading(audiobook: Audiobook, positionSeconds: Long) {
+        if (_isPlaying.value) {
+            val before = playerState.currentAudiobook.value
+            val place = lastCastPosition
+            if (before != null && before.id != audiobook.id) scope.launch { saveCastPlace(before, place, "paused") }
+            startReporting()
+        }
+        playerState.updateAudiobook(audiobook)
+        settledAt = SystemClock.elapsedRealtime() + SETTLE_MS
+        lastCastPosition = positionSeconds
+        lastReported = SavedPlace(audiobook.id, positionSeconds.toInt(), playing = false)
+        ended = false
+    }
+
+    /**
+     * The receiver stopped by itself. That is the end of the book only near its
+     * length: a receiver also stops after one part of several, or on the TV.
+     */
+    private suspend fun onPlayedToEnd() {
         val book = playerState.currentAudiobook.value ?: return
-        val position = _currentPosition.value.takeIf { it > 0 } ?: lastCastPosition
+        if (ended || !isSettled() || !ProgressPolicy.shouldMarkFinished(lastCastPosition, book.duration)) return
+        ended = true
+        // Back at the start, here too, or the phone would go on near the end
+        lastCastPosition = 0
+        playerState.updatePosition(0)
+        AudioPlaybackService.instance?.moveTo(0)
+        pendingProgressReplayer.finish(book.id)
+    }
+
+    internal suspend fun reportCastProgress(state: String) {
+        if (ended || !isSettled()) return
+        val book = playerState.currentAudiobook.value ?: return
+        saveCastPlace(book, _currentPosition.value.takeIf { it > 0 } ?: lastCastPosition, state)
+    }
+
+    private suspend fun saveCastPlace(book: Audiobook, position: Long, state: String) {
         val duration = book.duration?.toLong() ?: 0L
         if (position <= 0 || ProgressPolicy.isNearEnd(position, duration)) return
-        if (state == "playing" && position == lastReportedPosition) return
-        lastReportedPosition = position
-        playerState.updatePosition(position)
+        val place = SavedPlace(book.id, position.toInt(), playing = state == "playing")
+        if (!ProgressPolicy.isNews(place, lastReported)) return
+        if (book.id == playerState.currentAudiobook.value?.id) {
+            lastReported = place
+            playerState.updatePosition(position)
+        }
         val session = authRepository.currentSession()
         val hasServerIt = try {
             OneAccount.run(session) {
@@ -423,10 +482,12 @@ class CastManager @Inject constructor(
         }
         // The queue is that of whoever is signed in now.
         if (authRepository.getAccountKeySync() != session?.account) return
-        if (hasServerIt) {
-            downloadManager.clearPendingProgress(book.id)
-        } else {
-            downloadManager.saveOfflineProgress(book.id, position.toInt())
+        withContext(Dispatchers.IO) {
+            if (hasServerIt) {
+                downloadManager.onPlaceSaved(book.id, position.toInt())
+            } else {
+                downloadManager.saveOfflineProgress(book.id, position.toInt())
+            }
         }
     }
 
@@ -437,13 +498,16 @@ class CastManager @Inject constructor(
     private fun onCastSessionEnded() {
         progressJob?.cancel()
         val position = lastCastPosition
-        if (position > 0 && playerState.currentAudiobook.value != null) {
+        val book = playerState.currentAudiobook.value
+        if (position > 0 && book != null) {
             playerState.updatePosition(position)
-            scope.launch { reportCastProgress("paused") }
-            com.sappho.audiobooks.service.AudioPlaybackService.instance?.seekTo(position)
+            // Paused on the receiver for a while, and maybe listened to elsewhere since
+            val isNews = ProgressPolicy.isNews(SavedPlace(book.id, position.toInt(), playing = false), lastReported)
+            AudioPlaybackService.instance?.moveTo(position, isNewest = isNews)
+            if (isNews) scope.launch { saveCastPlace(book, position, "paused") }
         }
         lastCastPosition = 0
-        lastReportedPosition = -1
+        lastReported = null
     }
 
     // -- Private helpers --
@@ -474,6 +538,7 @@ class CastManager @Inject constructor(
         val target = activeTarget ?: return
 
         stateObserverJob = scope.launch {
+            launch { target.playedToEnd.collect { onPlayedToEnd() } }
             launch { target.isConnected.collect { _isConnected.value = it } }
             launch { target.isPlaying.collect { _isPlaying.value = it } }
             launch { target.currentPosition.collect { _currentPosition.value = it } }
