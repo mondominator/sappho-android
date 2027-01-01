@@ -94,4 +94,20 @@ class PendingProgressReplayerTest {
         assertThat(PendingProgressReplayer.isPermanentFailure(429)).isFalse()
         assertThat(PendingProgressReplayer.isPermanentFailure(400)).isTrue()
     }
+
+    @Test
+    fun `a book finished offline is reported as finished once the server answers`() = runTest {
+        val finished = entry.copy(position = 0, completed = 1)
+        every { downloadManager.getPendingProgressList() } returns listOf(finished)
+        val sent = mutableListOf<ProgressUpdateRequest>()
+        coEvery { api.updateProgress(7, capture(sent)) } throws IOException("offline") andThen Response.success(Unit)
+
+        assertThat(replayer.finish(7).needsRetry).isTrue()
+        verify { downloadManager.saveOfflineFinished(7) }
+        verify(exactly = 0) { downloadManager.clearPendingProgressIfUnchanged(any()) }
+
+        replayer.replayAll()
+        verify { downloadManager.clearPendingProgressIfUnchanged(finished) }
+        assertThat(sent.last()).isEqualTo(ProgressUpdateRequest(0, 1, "stopped", isReplay = true))
+    }
 }
