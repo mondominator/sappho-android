@@ -1,0 +1,7 @@
+• A download that loses its connection carries on by itself
+• Android Auto: a Downloads list that works without a connection
+• Headset play and voice search find your downloads when you're offline
+• Sleep at end of chapter works after choosing another chapter
+• A speed of 1x is remembered
+• Retry button when a book won't play
+• Signing out sends your latest place first
