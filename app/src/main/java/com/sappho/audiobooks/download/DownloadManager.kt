@@ -442,6 +442,15 @@ class DownloadManager @Inject constructor(
     }
 
     /**
+     * The finished mark came off and the server put the book back to [position]:
+     * drop what was queued before that, and bring the downloaded copy in line.
+     */
+    fun onFinishedMarkRemoved(audiobookId: Int, position: Int) {
+        clearPendingProgress(audiobookId)
+        updateDownloadedBookProgress(audiobookId, position, completed = 0)
+    }
+
+    /**
      * Remove only the given entry, and only if it hasn't been replaced by a
      * newer position since it was read. Prevents a slow sync from deleting a
      * position recorded while the request was in flight.
@@ -485,13 +494,15 @@ class DownloadManager @Inject constructor(
         }
     }
 
-    private fun updateDownloadedBookProgress(audiobookId: Int, position: Int) {
+    /** [completed] null keeps the mark: as on the server, listening again doesn't take it off. */
+    private fun updateDownloadedBookProgress(audiobookId: Int, position: Int, completed: Int? = null) {
         val account = currentAccount()
         if (allDownloads.value.none { it.audiobook.id == audiobookId && it.accountKey == account }) return
         allDownloads.update { books ->
             books.map { book ->
                 if (book.audiobook.id == audiobookId && book.accountKey == account) {
-                    val updatedProgress = book.audiobook.progress?.copy(position = position)
+                    val updatedProgress = book.audiobook.progress
+                        ?.let { it.copy(position = position, completed = completed ?: it.completed) }
                         ?: com.sappho.audiobooks.domain.model.Progress(
                             position = position,
                             completed = 0

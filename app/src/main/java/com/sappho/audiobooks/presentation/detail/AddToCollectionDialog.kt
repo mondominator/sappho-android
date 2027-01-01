@@ -1,7 +1,9 @@
 package com.sappho.audiobooks.presentation.detail
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -10,12 +12,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.sappho.audiobooks.data.remote.Collection
+import com.sappho.audiobooks.presentation.components.AllowAddsSwitch
 import com.sappho.audiobooks.presentation.theme.*
 
 /**
@@ -29,14 +33,16 @@ import com.sappho.audiobooks.presentation.theme.*
 internal fun AddToCollectionDialog(
     collections: List<Collection>,
     bookCollections: Set<Int>,
+    lockedCollections: Set<Int>,
     isLoading: Boolean,
     onDismiss: () -> Unit,
     onToggleCollection: (Int) -> Unit,
-    onCreateCollection: (String, Boolean) -> Unit
+    onCreateCollection: (name: String, isPublic: Boolean, allowAdds: Boolean) -> Unit
 ) {
     var showCreateForm by remember { mutableStateOf(false) }
     var newCollectionName by remember { mutableStateOf("") }
     var newCollectionIsPublic by remember { mutableStateOf(false) }
+    var newCollectionAllowAdds by remember { mutableStateOf(true) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -93,8 +99,13 @@ internal fun AddToCollectionDialog(
                         CreateCollectionForm(
                             name = newCollectionName,
                             isPublic = newCollectionIsPublic,
+                            allowAdds = newCollectionAllowAdds,
                             onNameChange = { newCollectionName = it },
-                            onIsPublicChange = { newCollectionIsPublic = it },
+                            onIsPublicChange = {
+                                newCollectionIsPublic = it
+                                newCollectionAllowAdds = true
+                            },
+                            onAllowAddsChange = { newCollectionAllowAdds = it },
                             onCancel = {
                                 showCreateForm = false
                                 newCollectionName = ""
@@ -102,7 +113,11 @@ internal fun AddToCollectionDialog(
                             },
                             onCreate = {
                                 if (newCollectionName.isNotBlank()) {
-                                    onCreateCollection(newCollectionName.trim(), newCollectionIsPublic)
+                                    onCreateCollection(
+                                        newCollectionName.trim(),
+                                        newCollectionIsPublic,
+                                        newCollectionAllowAdds
+                                    )
                                     newCollectionName = ""
                                     newCollectionIsPublic = false
                                     showCreateForm = false
@@ -140,7 +155,10 @@ internal fun AddToCollectionDialog(
                         )
                     } else {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             collections.forEach { collection ->
@@ -148,6 +166,7 @@ internal fun AddToCollectionDialog(
                                 CollectionItem(
                                     collection = collection,
                                     isInCollection = isInCollection,
+                                    enabled = collection.id !in lockedCollections,
                                     onClick = { onToggleCollection(collection.id) }
                                 )
                             }
@@ -177,8 +196,10 @@ internal fun AddToCollectionDialog(
 private fun CreateCollectionForm(
     name: String,
     isPublic: Boolean,
+    allowAdds: Boolean,
     onNameChange: (String) -> Unit,
     onIsPublicChange: (Boolean) -> Unit,
+    onAllowAddsChange: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onCreate: () -> Unit
 ) {
@@ -219,6 +240,10 @@ private fun CreateCollectionForm(
                 )
             )
         }
+        if (isPublic) {
+            Spacer(modifier = Modifier.height(8.dp))
+            AllowAddsSwitch(checked = allowAdds, onCheckedChange = onAllowAddsChange)
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -246,11 +271,13 @@ private fun CreateCollectionForm(
 private fun CollectionItem(
     collection: Collection,
     isInCollection: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
         shape = RoundedCornerShape(8.dp),
         color = if (isInCollection) SapphoInfo.copy(alpha = 0.15f) else SapphoProgressTrack
     ) {

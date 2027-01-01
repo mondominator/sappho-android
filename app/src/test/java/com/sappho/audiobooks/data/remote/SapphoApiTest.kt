@@ -207,6 +207,58 @@ class SapphoApiTest {
         isFavorite = false
     )
 
+    private suspend fun sent(call: suspend () -> Unit): String {
+        mockWebServer.enqueue(MockResponse().setBody("{}"))
+        call()
+        return mockWebServer.takeRequest().let { "${it.method} ${it.path} ${it.body.readUtf8()}".trim() }
+    }
+
+    @Test
+    fun `taking the finished mark off answers the place the book is back at`() = runBlocking {
+        mockWebServer.enqueue(MockResponse().setBody("""{"position": 1234, "completed": 0}"""))
+
+        assertThat(api.removeFinished(7).body()).isEqualTo(Progress(position = 1234, completed = 0))
+
+        val request = mockWebServer.takeRequest()
+        assertThat("${request.method} ${request.path}").isEqualTo("DELETE /api/audiobooks/7/finished")
+    }
+
+    @Test
+    fun `collections say who may add and remove, and older servers leave it out`() = runBlocking {
+        fun answer(body: String) = mockWebServer.enqueue(MockResponse().setBody(body))
+
+        answer("""[{"id": 1, "name": "A", "user_id": 2, "is_public": 1, "is_owner": 0, "allow_adds": 1, "can_add": 1},
+                   {"id": 2, "name": "B", "user_id": 2, "is_public": 1, "is_owner": 0}]""")
+        val (open, older) = api.getCollections().body()!!
+        assertThat(listOf(open.allowAdds, open.canAdd)).containsExactly(1, 1)
+        assertThat(listOf(older.allowAdds, older.canAdd)).containsExactly(null, null)
+
+        answer("""{"id": 1, "name": "A", "user_id": 2, "is_public": 1, "is_owner": 0, "allow_adds": 0, "can_add": 0,
+                   "books": [{"id": 5, "title": "T", "can_remove": 1}, {"id": 6, "title": "U", "can_remove": 0},
+                             {"id": 7, "title": "V"}]}""")
+        val detail = api.getCollection(1).body()!!
+        assertThat(listOf(detail.allowAdds, detail.canAdd)).containsExactly(0, 0)
+        assertThat(detail.books.map { it.canRemove }).containsExactly(1, 0, null).inOrder()
+
+        answer("""[{"id": 1, "name": "A", "contains_book": 1, "allow_adds": 1, "can_add": 1, "can_remove": 0},
+                   {"id": 2, "name": "B", "contains_book": 0}]""")
+        assertThat(api.getCollectionsForBook(5).body()).containsExactly(
+            CollectionForBook(1, "A", containsBook = 1, allowAdds = 1, canAdd = 1, canRemove = 0),
+            CollectionForBook(2, "B", containsBook = 0)
+        ).inOrder()
+    }
+
+    @Test
+    fun `collections are saved with who may add`() = runBlocking {
+        assertThat(sent { api.createCollection(CreateCollectionRequest("A", isPublic = true, allowAdds = true)) })
+            .isEqualTo("""POST /api/collections {"name":"A","is_public":true,"allow_adds":true}""")
+        assertThat(sent { api.updateCollection(3, UpdateCollectionRequest("A", isPublic = true, allowAdds = false)) })
+            .isEqualTo("""PUT /api/collections/3 {"name":"A","is_public":true,"allow_adds":false}""")
+        // Not known from an older server, so not sent to it either
+        assertThat(sent { api.updateCollection(3, UpdateCollectionRequest("A", isPublic = true)) })
+            .isEqualTo("""PUT /api/collections/3 {"name":"A","is_public":true}""")
+    }
+
     @Test
     fun `wishlist is read with names, rights and no list for people who may not see it`() = runBlocking {
         mockWebServer.enqueue(MockResponse().setBody("""
@@ -237,12 +289,6 @@ class SapphoApiTest {
 
     @Test
     fun `wishlist changes go to their endpoints and leave out what was not changed`() = runBlocking {
-        suspend fun sent(call: suspend () -> Unit): String {
-            mockWebServer.enqueue(MockResponse().setBody("{}"))
-            call()
-            return mockWebServer.takeRequest().let { "${it.method} ${it.path} ${it.body.readUtf8()}".trim() }
-        }
-
         assertThat(sent { api.createWishlist(WishlistSettingsRequest("Wishlist", false)) })
             .isEqualTo("""POST /api/wishlist {"name":"Wishlist","is_public":false}""")
         assertThat(sent { api.updateWishlist(WishlistSettingsRequest(name = "Wishes")) })

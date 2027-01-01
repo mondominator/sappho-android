@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -367,7 +368,9 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
                     when (playbackState) {
                         Player.STATE_READY -> {
-                            playerState.updateDuration(duration / 1000)
+                            playerState.updateDuration(
+                                ProgressPolicy.bookLengthSeconds(duration, playerState.currentAudiobook.value?.duration)
+                            )
                             playerState.updateLoadingState(false)
                         }
                         Player.STATE_BUFFERING -> {
@@ -404,6 +407,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                         }
                     }
                     updateNotification()
+                }
+
+                // Some files only tell their length after playback has started.
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (duration > 0) playerState.updateDuration(duration / 1000)
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -1417,6 +1425,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             val newPosition = (it.currentPosition / 1000 - skipSeconds).coerceAtLeast(0)
             seekTo(newPosition)
         }
+    }
+
+    override fun pauseAt(seconds: Long) {
+        player?.pause()
+        seekTo(seconds)
     }
 
     fun setPlaybackSpeed(speed: Float) {

@@ -20,6 +20,8 @@ interface LocalPlayback {
     fun seekToAndPlay(seconds: Long)
     fun skipForward()
     fun skipBackward()
+    /** Wait at [seconds]. A player at the end of a book would start playing on a mere seek. */
+    fun pauseAt(seconds: Long)
     /**
      * Stop and release for logout. With [syncFinalPosition] the position is
      * sent to the server first; otherwise (expired session, the server would
@@ -82,6 +84,11 @@ class PlaybackController @Inject constructor(
         } else {
             localPlayback()?.seekToAndPlay(seconds)
         }
+    }
+
+    /** Move to [seconds] without starting playback. For a book that isn't playing. */
+    fun pauseAt(seconds: Long) {
+        if (isCasting()) seekTo(seconds) else localPlayback()?.pauseAt(seconds)
     }
 
     fun skipForward() {

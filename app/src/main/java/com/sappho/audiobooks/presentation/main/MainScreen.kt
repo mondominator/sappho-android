@@ -432,7 +432,8 @@ fun MainScreen(
                     onWishlistClick = {
                         navController.navigate(Screen.Wishlist.route) { launchSingleTop = true }
                     },
-                    onBackClick = { navController.navigateUp() }
+                    onBackClick = { navController.navigateUp() },
+                    isAdmin = user?.isAdmin == 1
                 )
             }
             composable(Screen.Wishlist.route) {
@@ -450,7 +451,8 @@ fun MainScreen(
                     onBookClick = { audiobookId ->
                         navController.navigate(Screen.AudiobookDetail.createRoute(audiobookId))
                     },
-                    onBackClick = { navController.navigateUp() }
+                    onBackClick = { navController.navigateUp() },
+                    isAdmin = user?.isAdmin == 1
                 )
             }
             composable(

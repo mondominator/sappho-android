@@ -1,5 +1,6 @@
 package com.sappho.audiobooks.presentation.detail
 
+import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sappho.audiobooks.presentation.components.BookSourceLine
 import com.sappho.audiobooks.domain.model.Progress
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.BookmarkAdded
@@ -139,6 +141,7 @@ fun AudiobookDetailScreen(
 
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val bookCollections by viewModel.bookCollections.collectAsStateWithLifecycle()
+    val lockedCollections by viewModel.lockedCollections.collectAsStateWithLifecycle()
     val isLoadingCollections by viewModel.isLoadingCollections.collectAsStateWithLifecycle()
 
     // AI Recap (Catch Up)
@@ -908,19 +911,22 @@ fun AudiobookDetailScreen(
                                         }
                                     )
 
-                                    // Mark Finished
-                                    DropdownMenuItem(
-                                        text = { Text("Mark Finished", color = SapphoText) },
-                                        onClick = {
+                                    // Mark Finished, and off again
+                                    FinishedMenuItem(
+                                        isFinished = progress?.completed == 1,
+                                        onMarkFinished = {
                                             showOverflowMenu = false
                                             viewModel.markFinished()
                                         },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.CheckCircle,
-                                                contentDescription = null,
-                                                tint = LegacyGreen
-                                            )
+                                        onMarkNotFinished = {
+                                            showOverflowMenu = false
+                                            viewModel.markNotFinished(onFailed = {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Couldn't mark the book as not finished",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            })
                                         }
                                     )
 
@@ -1895,13 +1901,14 @@ fun AudiobookDetailScreen(
                 AddToCollectionDialog(
                     collections = collections,
                     bookCollections = bookCollections,
+                    lockedCollections = lockedCollections,
                     isLoading = isLoadingCollections,
                     onDismiss = { showCollectionsDialog = false },
                     onToggleCollection = { collectionId ->
                         viewModel.toggleBookInCollection(collectionId, book.id)
                     },
-                    onCreateCollection = { name, isPublic ->
-                        viewModel.createCollectionAndAddBook(name, book.id, isPublic)
+                    onCreateCollection = { name, isPublic, allowAdds ->
+                        viewModel.createCollectionAndAddBook(name, book.id, isPublic, allowAdds)
                     }
                 )
             }
@@ -2405,3 +2412,22 @@ private fun ReviewCard(review: ReviewItem) {
     }
 }
 
+/** One item for both: it takes the mark off a finished book. */
+@Composable
+internal fun FinishedMenuItem(
+    isFinished: Boolean,
+    onMarkFinished: () -> Unit,
+    onMarkNotFinished: () -> Unit
+) {
+    DropdownMenuItem(
+        text = { Text(if (isFinished) "Mark as not finished" else "Mark Finished", color = SapphoText) },
+        onClick = if (isFinished) onMarkNotFinished else onMarkFinished,
+        leadingIcon = {
+            Icon(
+                imageVector = if (isFinished) Icons.Filled.RemoveDone else Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = LegacyGreen
+            )
+        }
+    )
+}

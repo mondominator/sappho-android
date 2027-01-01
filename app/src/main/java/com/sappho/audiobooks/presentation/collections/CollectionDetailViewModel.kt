@@ -64,6 +64,7 @@ class CollectionDetailViewModel @Inject constructor(
         name: String,
         description: String?,
         isPublic: Boolean? = null,
+        allowAdds: Boolean? = null,
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
@@ -71,7 +72,7 @@ class CollectionDetailViewModel @Inject constructor(
             try {
                 val response = api.updateCollection(
                     collectionId,
-                    UpdateCollectionRequest(name, description, isPublic)
+                    UpdateCollectionRequest(name, description, isPublic, allowAdds)
                 )
                 if (response.isSuccessful) {
                     loadCollection(collectionId)

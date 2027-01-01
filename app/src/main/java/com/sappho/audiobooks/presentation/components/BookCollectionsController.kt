@@ -28,6 +28,10 @@ class BookCollectionsController(
     private val _bookCollections = MutableStateFlow<Set<Int>>(emptySet())
     val bookCollections: StateFlow<Set<Int>> = _bookCollections
 
+    /** Collections that hold the book but where this person may not take it out. */
+    private val _lockedCollections = MutableStateFlow<Set<Int>>(emptySet())
+    val lockedCollections: StateFlow<Set<Int>> = _lockedCollections
+
     private val _isLoadingCollections = MutableStateFlow(false)
     val isLoadingCollections: StateFlow<Boolean> = _isLoadingCollections
 
@@ -38,14 +42,14 @@ class BookCollectionsController(
                 val collectionsResponse = api.getCollections()
                 val bookCollectionsResponse = api.getCollectionsForBook(bookId)
 
-                if (collectionsResponse.isSuccessful) {
-                    _collections.value = collectionsResponse.body() ?: emptyList()
-                }
                 if (bookCollectionsResponse.isSuccessful) {
-                    _bookCollections.value = (bookCollectionsResponse.body() ?: emptyList())
-                        .filter { it.containsBook == 1 }
-                        .map { it.id }
-                        .toSet()
+                    val holding = (bookCollectionsResponse.body() ?: emptyList()).filter { it.containsBook == 1 }
+                    _bookCollections.value = holding.map { it.id }.toSet()
+                    _lockedCollections.value = holding.filter { it.canRemove == 0 }.map { it.id }.toSet()
+                }
+                if (collectionsResponse.isSuccessful) {
+                    _collections.value =
+                        pickableCollections(collectionsResponse.body() ?: emptyList(), _bookCollections.value)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -58,6 +62,7 @@ class BookCollectionsController(
     }
 
     fun toggleBookInCollection(collectionId: Int, bookId: Int) {
+        if (collectionId in _lockedCollections.value) return
         scope.launch {
             val isInCollection = _bookCollections.value.contains(collectionId)
             try {
@@ -65,6 +70,8 @@ class BookCollectionsController(
                     val response = api.removeFromCollection(collectionId, bookId)
                     if (response.isSuccessful) {
                         _bookCollections.value = _bookCollections.value - collectionId
+                        // One that can't be added to is only offered while it holds the book.
+                        _collections.value = pickableCollections(_collections.value, _bookCollections.value)
                     }
                 } else {
                     val response = api.addToCollection(collectionId, AddToCollectionRequest(bookId))
@@ -80,10 +87,12 @@ class BookCollectionsController(
         }
     }
 
-    fun createCollectionAndAddBook(name: String, bookId: Int, isPublic: Boolean = false) {
+    fun createCollectionAndAddBook(name: String, bookId: Int, isPublic: Boolean = false, allowAdds: Boolean = false) {
         scope.launch {
             try {
-                val createResponse = api.createCollection(CreateCollectionRequest(name, null, isPublic))
+                val createResponse = api.createCollection(
+                    CreateCollectionRequest(name, null, isPublic, allowAdds = isPublic && allowAdds)
+                )
                 if (createResponse.isSuccessful) {
                     val newCollection = createResponse.body()
                     if (newCollection != null) {

@@ -139,6 +139,10 @@ All endpoints defined in `SapphoApi.kt` use relative paths. The base URL is dyna
 - A 404 from an older server hides it. It is also absent while private for a non-admin
 - A new line is a notification of type `wishlist_added` in the bell; a tap opens the wishlist above Collections, where it closes to when it is gone (`NotificationTarget`)
 
+**Finished mark**: `DELETE /api/audiobooks/{id}/finished` takes it off and answers the place the book is back at. Go through `FinishedMark`, which also brings the offline queue, the downloaded copy and a waiting player in line.
+
+**Collections others can add to** (`presentation/components/CollectionSharing.kt`): `allow_adds` is the owner's setting, `can_add` and `can_remove` say what this person may do. Older servers omit all three (null): then the owner or an admin may edit.
+
 **Notifications on this phone** (`notifications/`, a switch in Settings, off at first): no push service. `NotificationCheckWorker` asks the server for the newest 20 notifications of the bell every 15 minutes and shows at most one for what is new (`NotificationDigest`), so it works with every server version. `PhoneNotifications` keeps the account it was turned on for and the newest id seen; sign-out forgets both. A check stays with the account it started with, and an expired sign-in never signs anybody out (`QuietAuth`).
 
 **Work of several requests** (uploads, downloads, the queue of positions, bulk actions, the paged library) runs in `OneAccount.run(session)`: its requests go out for the person it was started for, or not at all.

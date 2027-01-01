@@ -52,4 +52,20 @@ object ProgressPolicy {
         val lower = targetSeconds.coerceAtLeast(0)
         return if (durationSeconds > 0) lower.coerceAtMost(durationSeconds) else lower
     }
+
+    /**
+     * Length of the loaded book in seconds: what the player measured, else what
+     * the server stored, else 0 for "not known yet". The player answers with a
+     * negative number (C.TIME_UNSET) while it doesn't know.
+     */
+    fun bookLengthSeconds(playerDurationMs: Long, storedSeconds: Int?): Long =
+        if (playerDurationMs > 0) playerDurationMs / 1000 else (storedSeconds ?: 0).coerceAtLeast(0).toLong()
+
+    /**
+     * Where letting go of a position bar at [fraction] of its width leads, in
+     * seconds. Null while the length is unknown: a fraction of nothing is the
+     * start of the book, and nobody asked to go there.
+     */
+    fun seekTargetSeconds(fraction: Float, durationSeconds: Long): Long? =
+        if (durationSeconds > 0) (fraction.coerceIn(0f, 1f) * durationSeconds).toLong() else null
 }

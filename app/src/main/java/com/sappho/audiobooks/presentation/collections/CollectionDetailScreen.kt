@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -40,8 +42,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.sappho.audiobooks.presentation.components.AllowAddsSwitch
 import com.sappho.audiobooks.presentation.components.CoverSourceTag
+import com.sappho.audiobooks.presentation.components.canManageCollection
+import com.sappho.audiobooks.presentation.components.canRemove
 import com.sappho.audiobooks.presentation.components.dimIfRemoteOffline
+import com.sappho.audiobooks.presentation.components.sharingLabel
 import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.presentation.theme.*
 import com.sappho.audiobooks.util.HapticPatterns
@@ -52,6 +58,7 @@ fun CollectionDetailScreen(
     collectionId: Int,
     onBookClick: (Int) -> Unit = {},
     onBackClick: () -> Unit = {},
+    isAdmin: Boolean = false,
     viewModel: CollectionDetailViewModel = hiltViewModel()
 ) {
     val collection by viewModel.collection.collectAsStateWithLifecycle()
@@ -146,6 +153,13 @@ fun CollectionDetailScreen(
                                     )
                                 }
                             }
+                            collection?.sharingLabel?.let { label ->
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SapphoTextMuted
+                                )
+                            }
                         }
                     }
                 }
@@ -171,7 +185,7 @@ fun CollectionDetailScreen(
                                 )
                             }
                         }
-                    } else {
+                    } else if (collection != null && canManageCollection(collection?.isOwner, isAdmin)) {
                         // Edit button
                         IconButton(
                             onClick = {
@@ -268,28 +282,29 @@ fun CollectionDetailScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             itemsIndexed(collection?.books ?: emptyList()) { index, book ->
+                                val canRemove = collection?.canRemove(book, isAdmin) == true
                                 CollectionBookItem(
                                     book = book,
                                     serverUrl = serverUrl,
-                                    isEditMode = isEditMode,
+                                    isEditMode = isEditMode && canRemove,
                                     isSelected = selectedBooks.contains(book.id),
                                     revealed = contentRevealed,
                                     index = index,
                                     onClick = {
                                         cardTapHaptic()
-                                        if (isEditMode) {
+                                        if (isEditMode && canRemove) {
                                             selectedBooks = if (selectedBooks.contains(book.id)) {
                                                 selectedBooks - book.id
                                             } else {
                                                 selectedBooks + book.id
                                             }
-                                        } else {
+                                        } else if (!isEditMode) {
                                             onBookClick(book.id)
                                         }
                                     },
                                     onLongClick = {
                                         mediumTapHaptic()
-                                        if (!isEditMode) {
+                                        if (!isEditMode && canRemove) {
                                             isEditMode = true
                                             selectedBooks = setOf(book.id)
                                         }
@@ -308,11 +323,12 @@ fun CollectionDetailScreen(
                 name = collection?.name ?: "",
                 description = collection?.description ?: "",
                 isPublic = collection?.isPublic == 1,
+                allowAdds = collection?.allowAdds?.let { it == 1 },
                 isOwner = collection?.isOwner == 1,
                 isSaving = isSaving,
                 onDismiss = { showEditDialog = false },
-                onSave = { name, description, isPublic ->
-                    viewModel.updateCollection(collectionId, name, description, isPublic) { success, _ ->
+                onSave = { name, description, isPublic, allowAdds ->
+                    viewModel.updateCollection(collectionId, name, description, isPublic, allowAdds) { success, _ ->
                         if (success) {
                             showEditDialog = false
                         }
@@ -552,19 +568,22 @@ private fun CollectionBookItem(
     }
 }
 
+/** [allowAdds] is null on a server without that setting; then its switch is hidden and nothing is sent for it. */
 @Composable
-private fun EditCollectionDialog(
+internal fun EditCollectionDialog(
     name: String,
     description: String,
     isPublic: Boolean,
+    allowAdds: Boolean?,
     isOwner: Boolean,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String?, Boolean) -> Unit
+    onSave: (name: String, description: String?, isPublic: Boolean, allowAdds: Boolean?) -> Unit
 ) {
     var editName by remember { mutableStateOf(name) }
     var editDescription by remember { mutableStateOf(description) }
     var editIsPublic by remember { mutableStateOf(isPublic) }
+    var editAllowAdds by remember { mutableStateOf(allowAdds) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -579,6 +598,7 @@ private fun EditCollectionDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(Spacing.L)
             ) {
                 Text(
@@ -651,7 +671,11 @@ private fun EditCollectionDialog(
                         }
                         Switch(
                             checked = editIsPublic,
-                            onCheckedChange = { editIsPublic = it },
+                            onCheckedChange = {
+                                editIsPublic = it
+                                // A private collection that goes public starts open
+                                if (it && !isPublic && allowAdds != null) editAllowAdds = true
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = LegacyGreen,
@@ -659,6 +683,21 @@ private fun EditCollectionDialog(
                                 uncheckedTrackColor = SapphoTextMuted
                             )
                         )
+                    }
+
+                    if (editIsPublic) {
+                        editAllowAdds?.let { checked ->
+                            Spacer(modifier = Modifier.height(Spacing.S))
+                            AllowAddsSwitch(
+                                checked = checked,
+                                onCheckedChange = { editAllowAdds = it },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SapphoProgressTrack.copy(alpha = 0.5f))
+                                    .padding(Spacing.S),
+                                checkedTrackColor = LegacyGreen
+                            )
+                        }
                     }
                 }
 
@@ -673,7 +712,7 @@ private fun EditCollectionDialog(
                     }
                     Spacer(modifier = Modifier.width(Spacing.XS))
                     Button(
-                        onClick = { onSave(editName, editDescription.ifBlank { null }, editIsPublic) },
+                        onClick = { onSave(editName, editDescription.ifBlank { null }, editIsPublic, editAllowAdds) },
                         enabled = editName.isNotBlank() && !isSaving,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SapphoInfo

@@ -91,7 +91,10 @@ internal fun PlayerSeekBar(
     Slider(
         state = seekState,
         modifier = modifier,
-        onValueChange = { newValue ->
+        // No length yet: there is nowhere to drag to.
+        enabled = duration > 0,
+        onValueChange = onValueChange@{ newValue ->
+            if (duration <= 0) return@onValueChange
             if (!drag.isDragging) {
                 // Capture playing state when drag starts
                 drag.wasPlaying = isPlaying
@@ -101,7 +104,7 @@ internal fun PlayerSeekBar(
             onValueChange(newValue)
         },
         onValueChangeFinished = {
-            onValueChangeFinished(drag.position, drag.wasPlaying)
+            if (drag.isDragging && duration > 0) onValueChangeFinished(drag.position, drag.wasPlaying)
             drag.isDragging = false
         },
         thumb = {
