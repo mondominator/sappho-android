@@ -1,0 +1,6 @@
+• Your place is safe when you listen on more than one device, offline, in the car or while casting
+• A book finished offline is marked finished once you're back online
+• Casting: your place moves along, and a book that ends is marked finished
+• Play works again after an error
+• The first chapter opens at its start
+• The notification's buttons control what you're casting to
