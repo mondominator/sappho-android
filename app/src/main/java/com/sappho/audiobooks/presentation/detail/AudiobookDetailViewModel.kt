@@ -24,6 +24,7 @@ import com.sappho.audiobooks.domain.model.Chapter
 import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.service.DownloadService
 import com.sappho.audiobooks.service.PlayerState
+import com.sappho.audiobooks.sync.ProgressPolicy
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.util.NetworkMonitor
 import com.sappho.audiobooks.util.parseApiErrorMessage
@@ -50,7 +51,8 @@ class AudiobookDetailViewModel @Inject constructor(
     private val downloadFreshnessChecker: com.sappho.audiobooks.download.DownloadFreshnessChecker,
     /** Routes play/pause and seeks to the cast receiver or the local player. */
     val playbackController: com.sappho.audiobooks.service.PlaybackController,
-    private val finishedMark: com.sappho.audiobooks.sync.FinishedMark
+    private val finishedMark: com.sappho.audiobooks.sync.FinishedMark,
+    private val pendingProgressReplayer: com.sappho.audiobooks.sync.PendingProgressReplayer
 ) : ViewModel() {
 
     companion object {
@@ -291,7 +293,10 @@ class AudiobookDetailViewModel @Inject constructor(
                 try {
                     val progressResponse = api.getProgress(id)
                     if (progressResponse.isSuccessful) {
-                        _progress.value = progressResponse.body()
+                        _progress.value = ProgressPolicy.latestPlace(
+                            progressResponse.body(),
+                            downloadManager.pendingProgress.value[id]
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -362,7 +367,7 @@ class AudiobookDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _audiobook.value?.let { book ->
                 try {
-                    api.markFinished(book.id, com.sappho.audiobooks.data.remote.ProgressUpdateRequest(0, 1, "stopped"))
+                    pendingProgressReplayer.finish(book.id)
                     loadAudiobook(book.id) // Reload to get updated progress
                 } catch (e: CancellationException) {
                     throw e
@@ -400,7 +405,7 @@ class AudiobookDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _audiobook.value?.let { book ->
                 try {
-                    api.clearProgress(book.id)
+                    finishedMark.clearProgress(book.id)
                     loadAudiobook(book.id) // Reload to get updated progress
                 } catch (e: CancellationException) {
                     throw e

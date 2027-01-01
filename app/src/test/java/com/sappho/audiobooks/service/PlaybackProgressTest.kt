@@ -2,17 +2,37 @@ package com.sappho.audiobooks.service
 
 import android.app.Application
 import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaLibraryService
+import com.google.common.truth.Truth.assertThat
+import com.sappho.audiobooks.data.remote.ProgressUpdateRequest
 import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.Session
+import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.PendingProgress
+import com.sappho.audiobooks.sync.PendingProgressReplayer
 import io.mockk.clearMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.runs
+import io.mockk.unmockkAll
 import io.mockk.verify
+import io.mockk.verifyOrder
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,8 +42,12 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import retrofit2.Response
 import java.io.IOException
+import java.time.Duration
 
-/** A position leaves the queue on this phone only when the server has it. */
+/**
+ * A position leaves the queue on this phone only when the server has it, and a
+ * player that waits doesn't overwrite what was listened to elsewhere.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
 class PlaybackProgressTest {
@@ -31,66 +55,290 @@ class PlaybackProgressTest {
     private val api = mockk<SapphoApi>()
     private val auth = mockk<AuthRepository>(relaxed = true)
     private val downloads = mockk<DownloadManager>(relaxed = true)
+    private val replayer = mockk<PendingProgressReplayer>(relaxed = true)
+    private val waiting = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
+    private val state = PlayerState()
     private var account = "https://books.example#1"
+
+    // The phone's player, as far as the service looks at it
+    private val exo = mockk<ExoPlayer>(relaxed = true)
+    private var playing = false
+    private var playbackState = Player.STATE_READY
+    private lateinit var service: AudioPlaybackService
+    private lateinit var listener: Player.Listener
 
     @Before
     fun setup() {
         every { auth.getAccountKeySync() } answers { account }
         every { auth.currentSession() } answers { Session("https://books.example", "token", account) }
-    }
+        every { auth.getServerUrlSync() } returns "https://books.example"
+        every { auth.getTokenSync() } returns "token"
+        every { auth.getPlaybackSpeed() } returns 1.5f
+        every { downloads.pendingProgress } returns waiting
+        every { downloads.getLocalFilePath(any()) } returns null
+        coEvery { api.updateProgress(any(), any()) } returns Response.success(Unit)
 
-    private fun stopAt(position: Long) {
-        val service = Robolectric.buildService(AudioPlaybackService::class.java).get()
+        service = Robolectric.buildService(AudioPlaybackService::class.java).get()
         service.api = api
         service.authRepository = auth
         service.downloadManager = downloads
-        service.playerState = PlayerState().apply {
-            updateAudiobook(
-                Audiobook(
-                    id = 7, title = "Tin Harbour", author = null, narrator = null, series = null,
-                    seriesPosition = null, duration = 3600, genre = null, publishYear = null, isbn = null,
-                    asin = null, description = null, coverImage = null, progress = null
-                )
-            )
-            updateDuration(3600)
-            updatePosition(position)
+        service.playerState = state
+        service.pendingProgressReplayer = replayer
+        service.castManager = mockk(relaxed = true) { every { isCasting() } returns false }
+        service.networkMonitor = mockk(relaxed = true)
+        service.okHttpClient = okhttp3.OkHttpClient()
+        service.userPreferences = mockk<UserPreferencesRepository> {
+            every { skipBackwardSeconds } returns MutableStateFlow(15)
+            every { skipForwardSeconds } returns MutableStateFlow(15)
+            every { bufferSizeSeconds } returns MutableStateFlow(60)
+            every { rewindOnResumeSeconds } returns MutableStateFlow(0)
+            every { dataSaverStreaming } returns MutableStateFlow(false)
         }
+    }
+
+    @After
+    fun tearDown() {
+        service.stopPlayback() // a second session of the same name is refused
+        unmockkAll()
+    }
+
+    private fun book(id: Int) = Audiobook(
+        id = id, title = "Tin Harbour", author = null, narrator = null, series = null,
+        seriesPosition = null, duration = 36_000, genre = null, publishYear = null, isbn = null,
+        asin = null, description = null, coverImage = null, progress = null
+    )
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun pass(seconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+
+    /** Starts a service whose player is [exo], with book 7 playing from [position]. */
+    private fun play(position: Int) {
+        every { exo.isPlaying } answers { playing }
+        every { exo.playWhenReady } answers { playing }
+        every { exo.playbackState } answers { playbackState }
+        every { exo.mediaItemCount } returns 1
+        every { exo.currentMediaItem } returns null
+        every { exo.canAdvertiseSession() } returns true
+        every { exo.currentPosition } answers { state.currentPosition.value * 1000 }
+        every { exo.play() } answers { if (playbackState == Player.STATE_READY) playingChanged(true) }
+        every { exo.pause() } answers { playingChanged(false) }
+        every { exo.stop() } answers { playingChanged(false) }
+        every { exo.prepare() } answers { playbackState = Player.STATE_READY }
+        every { exo.addListener(any()) } answers { listener = firstArg() }
+        every { exo.seekTo(any<Long>()) } answers {
+            val now = Player.PositionInfo(null, 0, null, null, 0, firstArg(), firstArg(), -1, -1)
+            listener.onPositionDiscontinuity(now, now, Player.DISCONTINUITY_REASON_SEEK)
+        }
+        mockkConstructor(ExoPlayer.Builder::class)
+        every { anyConstructed<ExoPlayer.Builder>().build() } returns exo
+        // No session with the system: it wants a real player
+        mockkConstructor(MediaLibraryService.MediaLibrarySession.Builder::class)
+        val session = mockk<MediaLibraryService.MediaLibrarySession.Builder> {
+            every { build() } returns mockk(relaxed = true)
+        }
+        every {
+            anyConstructed<MediaLibraryService.MediaLibrarySession.Builder>().setCustomLayout(any<List<CommandButton>>())
+        } returns session
+        service.loadAndPlay(book(7), position)
+        idle()
+        clearMocks(api, answers = false)
+    }
+
+    private fun playingChanged(now: Boolean) {
+        if (playing == now) return
+        playing = now
+        listener.onIsPlayingChanged(now)
+    }
+
+    private fun serverHasItAt(position: Int) {
+        coEvery { api.getProgress(7) } returns Response.success(Progress(position = position, completed = 0))
+    }
+
+    private fun stopAt(position: Long) {
+        state.updateAudiobook(book(7))
+        state.updateDuration(3600)
+        state.updatePosition(position)
         service.stopPlayback()
-        shadowOf(Looper.getMainLooper()).idle()
+        idle()
     }
 
     @Test
     fun `sent, so nothing waits any more`() {
-        coEvery { api.updateProgress(any(), any()) } returns Response.success(Unit)
         stopAt(1200)
-        verify { downloads.clearPendingProgress(7) }
+        verify(timeout = 2_000) { downloads.onPlaceSaved(7, 1200) }
     }
 
     @Test
     fun `refused or out of reach, so it waits`() {
         val answers = listOf(401, 429, 500, 503).map { code -> { Response.error<Unit>(code, "{}".toResponseBody()) } } +
             { throw IOException("offline") }
-        for (answer in answers) {
+        for ((index, answer) in answers.withIndex()) {
             clearMocks(downloads, answers = false)
             coEvery { api.updateProgress(any(), any()) } answers { answer() }
-            stopAt(1200)
-            verify(exactly = 0) { downloads.clearPendingProgress(any()) }
-            verify { downloads.saveOfflineProgress(7, 1200) }
+            stopAt(1200L + index)
+            verify(exactly = 0) { downloads.onPlaceSaved(any(), any()) }
+            verify { downloads.saveOfflineProgress(7, 1200 + index) }
         }
     }
 
     @Test
     fun `an answer after somebody else signed in changes nothing of theirs`() {
-        for (code in listOf(200, 500)) {
+        for ((index, code) in listOf(200, 500).withIndex()) {
             account = "https://books.example#1"
             clearMocks(downloads, answers = false)
             coEvery { api.updateProgress(any(), any()) } answers {
                 account = "https://books.example#2"
                 if (code == 200) Response.success(Unit) else Response.error(code, "{}".toResponseBody())
             }
-            stopAt(1200)
-            verify(exactly = 1) { downloads.saveOfflineProgress(7, 1200) } // before it was sent
-            verify(exactly = 0) { downloads.clearPendingProgress(any()) }
+            stopAt(1200L + index)
+            verify(exactly = 1) { downloads.saveOfflineProgress(7, 1200 + index) } // before it was sent
+            verify(exactly = 0) { downloads.onPlaceSaved(any(), any()) }
         }
+    }
+
+    @Test
+    fun `a paused player says so once and then stays quiet until the service stops`() {
+        play(3_600)
+        state.updatePosition(3_700)
+        service.togglePlayPause()
+        pass(31 * 60)
+
+        coVerify(exactly = 1) { api.updateProgress(7, any()) }
+        coVerify { api.updateProgress(7, ProgressUpdateRequest(3_700, 0, "paused")) }
+    }
+
+    @Test
+    fun `a playing one is saved every ten seconds`() {
+        play(3_600)
+        // The first 20 seconds of a book don't count, by the clock of the computer
+        val field = AudioPlaybackService::class.java.getDeclaredField("playbackSessionStartTime")
+        field.isAccessible = true
+        field.set(service, 0L)
+        every { exo.currentPosition } answers { 3_600_000L + android.os.SystemClock.uptimeMillis() }
+        pass(35)
+        coVerify(exactly = 3) { api.updateProgress(7, match { it.state == "playing" }) }
+    }
+
+    @Test
+    fun `a move while paused is saved`() {
+        play(3_600)
+        service.togglePlayPause()
+        idle()
+        clearMocks(api, answers = false)
+        service.seekTo(5_000)
+        idle()
+        coVerify(exactly = 1) { api.updateProgress(7, ProgressUpdateRequest(5_000, 0, "paused")) }
+    }
+
+    @Test
+    fun `playing on after a long pause goes to where the book went elsewhere`() {
+        play(3_600)
+        service.togglePlayPause()
+        serverHasItAt(10_800)
+        pass(60)
+        clearMocks(api, answers = false)
+        service.togglePlayPause()
+        idle()
+
+        verifyOrder {
+            exo.seekTo(10_800_000)
+            exo.play()
+        }
+        assertThat(playing).isTrue()
+        coVerify(exactly = 0) { api.updateProgress(any(), any()) }
+    }
+
+    @Test
+    fun `playing on after a short pause asks nobody`() {
+        play(3_600)
+        service.togglePlayPause()
+        pass(5)
+        service.togglePlayPause()
+        idle()
+        assertThat(playing).isTrue()
+        coVerify(exactly = 0) { api.getProgress(any()) }
+    }
+
+    @Test
+    fun `playing on works when the server does not answer`() {
+        play(3_600)
+        service.togglePlayPause()
+        coEvery { api.getProgress(7) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        pass(60)
+        service.togglePlayPause()
+        pass(4)
+        assertThat(playing).isTrue()
+        assertThat(state.currentPosition.value).isEqualTo(3_600)
+    }
+
+    @Test
+    fun `play works again after a stream error`() {
+        play(3_600)
+        playbackState = Player.STATE_IDLE
+        playingChanged(false)
+        listener.onPlayerError(PlaybackException("gone", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        idle()
+
+        assertThat(service.togglePlayPause()).isTrue()
+        assertThat(playing).isTrue()
+    }
+
+    @Test
+    fun `a player without a book asks the caller to start it`() {
+        play(3_600)
+        every { exo.mediaItemCount } returns 0
+        assertThat(service.togglePlayPause()).isFalse()
+    }
+
+    @Test
+    fun `starting another book saves the place of the one before, not under the new one`() {
+        play(3_600)
+        state.updatePosition(4_000)
+        service.loadAndPlay(book(8), 60)
+        idle()
+        coVerify(exactly = 1) { api.updateProgress(any(), any()) }
+        coVerify { api.updateProgress(7, ProgressUpdateRequest(4_000, 0, "paused")) }
+    }
+
+    @Test
+    fun `heard to the end is reported as finished, and no place after that`() {
+        play(3_600)
+        state.updatePosition(35_990)
+        every { exo.currentPosition } returns 35_999_000
+        playbackState = Player.STATE_ENDED
+        listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        playingChanged(false)
+        pass(31 * 60)
+        coVerify(exactly = 1) { replayer.finish(7) }
+        coVerify(exactly = 0) { api.updateProgress(any(), any()) }
+    }
+
+    /** What Android Auto does: ask for a book by its id. */
+    private fun startSecondsInTheCar(id: Int): Int {
+        val method = AudioPlaybackService::class.java.declaredMethods.single { it.name == "resolveRequestedItem" }
+        method.isAccessible = true
+        val request = kotlinx.coroutines.runBlocking {
+            kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { continuation ->
+                method.invoke(service, MediaItem.Builder().setMediaId(id.toString()).build(), continuation)
+            }
+        }!!
+        return request.javaClass.getDeclaredField("startSeconds").apply { isAccessible = true }.getInt(request)
+    }
+
+    @Test
+    fun `going back to a book in the car starts at its newest place, not at the one in the list`() {
+        coEvery { api.getAudiobook(7) } returns
+            Response.success(book(7).copy(progress = Progress(position = 3_600, completed = 0)))
+        serverHasItAt(3_600)
+        assertThat(startSecondsInTheCar(7)).isEqualTo(3_600)
+
+        serverHasItAt(7_200)
+        assertThat(startSecondsInTheCar(7)).isEqualTo(7_200)
+
+        // No signal: what was listened to here since counts
+        coEvery { api.getProgress(7) } throws IOException("offline")
+        waiting.value = mapOf(7 to PendingProgress(7, 9_000, timestamp = 1))
+        assertThat(startSecondsInTheCar(7)).isEqualTo(9_000)
     }
 }

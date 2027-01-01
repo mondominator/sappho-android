@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import androidx.core.app.NotificationCompat
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
@@ -41,11 +42,12 @@ import com.sappho.audiobooks.data.remote.SapphoApi
 import com.sappho.audiobooks.data.repository.AuthRepository
 import com.sappho.audiobooks.data.repository.UserPreferencesRepository
 import com.sappho.audiobooks.domain.model.Audiobook
+import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.download.DownloadManager
 import com.sappho.audiobooks.presentation.theme.Timing
 import com.sappho.audiobooks.sync.PendingProgressReplayer
 import com.sappho.audiobooks.sync.ProgressPolicy
-import com.sappho.audiobooks.sync.ProgressSyncWorker
+import com.sappho.audiobooks.sync.SavedPlace
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -57,6 +59,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -111,6 +115,14 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     // Track playback session start time for progress sync delay
     private var playbackSessionStartTime: Long = 0L
 
+    // The place that needs no saving any more. Anything else the player says is news.
+    private var savedPlace: SavedPlace? = null
+    // Number of the newest sync: the answer to an older one says nothing about now.
+    private var newestSync = 0
+    // When (elapsed time) the player's place was last known to be the newest one.
+    private var placeCheckedAt = 0L
+    private var resumeJob: Job? = null
+
     // Track chapter index for end-of-chapter sleep timer
     private var previousChapterIndex: Int = -1
     private var sleepAtEndOfChapter: Boolean = false
@@ -134,6 +146,11 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         // How long to keep the service alive after pausing before self-stopping
         private const val PAUSE_TIMEOUT_MS = 30 * 60 * 1000L  // 30 minutes
+
+        // After a pause this long, ask where the book is before playing on:
+        // it may have been listened to on another device.
+        private const val STALE_PLACE_MS = 30_000L
+        private const val PLACE_CHECK_TIMEOUT_MS = 3_000L
 
         // Custom command actions
         const val ACTION_SKIP_FORWARD = "com.sappho.audiobooks.SKIP_FORWARD"
@@ -171,7 +188,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     // Books resolved for a session controller (Android Auto, Assistant,
     // headset resumption) whose item Media3 is about to load. When the item
     // becomes current, adoptSessionPlayback() wires up state and syncing.
-    private val pendingSessionBooks = mutableMapOf<String, Audiobook>()
+    private val pendingSessionBooks = mutableMapOf<String, ResolvedRequest>()
 
     private inner class NotificationActionReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -215,7 +232,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             if (castManager.isCasting()) {
                 serviceScope.launch { castManager.play() }
             } else {
-                super.play()
+                resume()
             }
         }
 
@@ -223,6 +240,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             if (castManager.isCasting()) {
                 serviceScope.launch { castManager.pause() }
             } else {
+                resumeJob?.cancel()
                 super.pause()
             }
         }
@@ -393,9 +411,12 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     playerState.updateLastActiveTimestamp()
                     if (isPlaying) {
                         startPositionUpdates()
+                        startProgressSync()
                         pauseTimeoutJob?.cancel()
                     } else {
                         stopPositionUpdates()
+                        progressSyncJob?.cancel()
+                        placeCheckedAt = SystemClock.elapsedRealtime()
                         syncProgressImmediate() // Always sync on pause — no delay guard
                         // Re-assert foreground status so system doesn't kill us
                         startForeground(NOTIFICATION_ID, createNotification())
@@ -409,6 +430,19 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     updateNotification()
                 }
 
+                // Moved while paused: nothing else would save that.
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    if (reason != Player.DISCONTINUITY_REASON_SEEK || playWhenReady) return
+                    playerState.updatePosition(newPosition.positionMs / 1000)
+                    if (unsavedPlace() == null) return
+                    placeCheckedAt = SystemClock.elapsedRealtime()
+                    syncProgressImmediate()
+                }
+
                 // Some files only tell their length after playback has started.
                 override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                     if (duration > 0) playerState.updateDuration(duration / 1000)
@@ -416,8 +450,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val id = mediaItem?.mediaId ?: return
-                    val book = pendingSessionBooks.remove(id) ?: return
-                    adoptSessionPlayback(book)
+                    val request = pendingSessionBooks.remove(id) ?: return
+                    adoptSessionPlayback(request)
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -767,7 +801,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                     val response = api.getInProgress(limit = 1)
                     val audiobook = if (response.isSuccessful) response.body()?.firstOrNull() else null
                     if (audiobook != null) {
-                        val resolved = ResolvedRequest(audiobook, audiobook.progress?.position ?: 0, applyRewind = true)
+                        val resolved = ResolvedRequest(audiobook, startOf(audiobook.id, audiobook.progress), applyRewind = true)
                         future.set(toItemsWithStartPosition(resolved))
                     } else {
                         future.setException(IllegalStateException("No audiobook to resume"))
@@ -805,7 +839,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             android.util.Log.d("AutoService", "Voice search detected: $searchQuery")
             val response = api.getAudiobooks(search = searchQuery, limit = 5)
             val book = if (response.isSuccessful) response.body()?.audiobooks?.firstOrNull() else null
-            return book?.let { ResolvedRequest(it, it.progress?.position ?: 0, applyRewind = true) }
+            return book?.let { ResolvedRequest(it, startOf(it.id, it.progress), applyRewind = true) }
         }
 
         val mediaId = mediaItem.mediaId
@@ -820,8 +854,26 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
 
         val audiobookId = mediaId.toIntOrNull() ?: return null
         val book = fetchAudiobook(audiobookId) ?: return null
-        return ResolvedRequest(book, book.progress?.position ?: 0, applyRewind = true)
+        // The book may come from a list fetched long ago: ask for the place again.
+        val progress = progressOnServer(audiobookId) ?: book.progress
+        return ResolvedRequest(book, startOf(audiobookId, progress), applyRewind = true)
     }
+
+    private fun startOf(audiobookId: Int, progress: Progress?): Int =
+        ProgressPolicy.latestPlace(progress, downloadManager.pendingProgress.value[audiobookId])?.position ?: 0
+
+    /** What the server knows now, or null when it doesn't answer in time. */
+    private suspend fun progressOnServer(audiobookId: Int): Progress? =
+        withTimeoutOrNull(PLACE_CHECK_TIMEOUT_MS) {
+            try {
+                api.getProgress(audiobookId).takeIf { it.isSuccessful }?.body()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("AudioPlaybackService", "Could not ask for the place of book $audiobookId", e)
+                null
+            }
+        }
 
     private suspend fun fetchAudiobook(audiobookId: Int): Audiobook? {
         audiobookCache[audiobookId]?.let { return it }
@@ -841,7 +893,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     /** Build the playable item and remember the book so we adopt it once loaded. */
     private fun prepareSessionItem(resolved: ResolvedRequest): MediaItem {
         val item = buildPlayableMediaItem(resolved.audiobook)
-        pendingSessionBooks[item.mediaId] = resolved.audiobook
+        pendingSessionBooks[item.mediaId] = resolved
         return item
     }
 
@@ -851,7 +903,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             userPreferences.rewindOnResumeSeconds.value
         } else 0
         val startSeconds = (resolved.startSeconds - rewind).coerceAtLeast(0)
-        playerState.updatePosition(startSeconds.toLong())
         return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, startSeconds * 1000L)
     }
 
@@ -860,15 +911,26 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
      * loadAndPlay() does for in-app playback: shared state, speed, cover,
      * progress sync and the pending-queue replay.
      */
-    private fun adoptSessionPlayback(audiobook: Audiobook) {
+    private fun adoptSessionPlayback(request: ResolvedRequest) {
+        val audiobook = request.audiobook
         android.util.Log.d("AudioPlaybackService", "Adopting session playback of ${audiobook.id}")
+        // The book before this one ends here without a pause.
+        if (playerState.isPlaying.value) syncProgressInternal(respectDelayGuard = false, playing = false)
         playerState.updateAudiobook(audiobook)
+        startFrom(audiobook.id, request.startSeconds)
         audiobook.duration?.takeIf { it > 0 }?.let { playerState.updateDuration(it.toLong()) }
         loadCoverBitmap(audiobook)
         applySavedPlaybackSpeed()
         playbackSessionStartTime = System.currentTimeMillis()
-        startProgressSync()
         syncPendingProgress()
+    }
+
+    /** A book was loaded at [seconds]. Nothing was listened to yet, so there is nothing to save. */
+    private fun startFrom(audiobookId: Int, seconds: Int) {
+        resumeJob?.cancel()
+        playerState.updatePosition(seconds.toLong())
+        savedPlace = SavedPlace(audiobookId, seconds, playing = false)
+        placeCheckedAt = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -1317,8 +1379,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         pendingSessionBooks.clear()
 
         // Always set position to what we intend to play
-        playerState.updatePosition(startPosition.toLong())
         playerState.updateAudiobook(audiobook)
+        startFrom(audiobook.id, startPosition)
         playerState.updateLoadingState(true)
 
         val serverUrl = authRepository.getServerUrlSync()
@@ -1355,7 +1417,6 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         playbackSessionStartTime = System.currentTimeMillis()
 
         applySavedPlaybackSpeed()
-        startProgressSync()
 
         // Refresh the foreground notification now that metadata is set
         updateNotification()
@@ -1377,9 +1438,70 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     }
 
     override fun togglePlayPause(): Boolean {
-        val exoPlayer = player ?: return false // signal caller to restart playback
-        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+        // No player, or one without a book: signal caller to restart playback
+        val exoPlayer = player?.takeIf { it.mediaItemCount > 0 } ?: return false
+        if (exoPlayer.isPlaying) exoPlayer.pause() else resume()
         return true
+    }
+
+    /**
+     * Play on from where the player waits. After a longer pause the server is
+     * asked first whether the book went on elsewhere, or this player would take
+     * it back to its old place.
+     */
+    private fun resume() {
+        if (resumeJob?.isActive == true) return
+        val book = playerState.currentAudiobook.value
+        val checkedAt = placeCheckedAt
+        if (book == null || SystemClock.elapsedRealtime() - checkedAt < STALE_PLACE_MS) {
+            startPlayer()
+            return
+        }
+        playerState.updateLoadingState(true)
+        resumeJob = serviceScope.launch {
+            try {
+                val progress = progressOnServer(book.id)
+                // Not if the listener chose another place meanwhile
+                if (placeCheckedAt == checkedAt) catchUp(progress)
+            } finally {
+                playerState.updateLoadingState(false)
+            }
+            startPlayer()
+        }
+    }
+
+    private fun startPlayer() {
+        player?.let {
+            // After an error the player is idle and ignores play() alone. It
+            // still has the book and the position.
+            if (it.playbackState == Player.STATE_IDLE) it.prepare()
+            it.play()
+        }
+    }
+
+    /** Move a waiting player to where the book is by now, given what the server says. */
+    fun catchUp(progress: Progress?) {
+        val book = playerState.currentAudiobook.value ?: return
+        val here = playerState.currentPosition.value.toInt()
+        val target = ProgressPolicy.placeToResume(
+            here = here,
+            saved = savedPlace?.takeIf { it.audiobookId == book.id }?.position,
+            server = progress,
+            waiting = downloadManager.pendingProgress.value[book.id]
+        )
+        if (target != here) moveTo(target.toLong())
+    }
+
+    /**
+     * Seek to a place that is saved already, so that it isn't sent as a new one.
+     * Unless it [isNewest], playing on asks the server first.
+     */
+    fun moveTo(seconds: Long, isNewest: Boolean = true) {
+        playerState.currentAudiobook.value?.let {
+            savedPlace = SavedPlace(it.id, seconds.toInt(), playing = false)
+        }
+        placeCheckedAt = if (isNewest) SystemClock.elapsedRealtime() else 0L
+        seekTo(seconds)
     }
 
     fun isCurrentlyPlaying(): Boolean {
@@ -1403,7 +1525,8 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
             playerState.updatePosition(target)
             playerState.updateLastActiveTimestamp()
             if (!it.isPlaying) {
-                it.play()
+                resumeJob?.cancel()
+                startPlayer()
             }
         }
     }
@@ -1428,8 +1551,9 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     }
 
     override fun pauseAt(seconds: Long) {
+        resumeJob?.cancel()
         player?.pause()
-        seekTo(seconds)
+        moveTo(seconds)
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -1543,60 +1667,88 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         syncProgressInternal(respectDelayGuard = false)
     }
 
-    private fun syncProgressInternal(respectDelayGuard: Boolean) {
+    /** Where the player is, if that still has to be saved. */
+    private fun unsavedPlace(playing: Boolean = playerState.isPlaying.value): SavedPlace? {
+        // The receiver has the book then, and CastManager reports its place.
+        if (castManager.isCasting()) return null
+        val book = playerState.currentAudiobook.value ?: return null
+        val position = playerState.currentPosition.value
+        if (position < ProgressPolicy.MIN_SAVED_SECONDS || ProgressPolicy.isNearEnd(position, playerState.duration.value)) return null
+        return SavedPlace(book.id, position.toInt(), playing).takeIf { ProgressPolicy.isNews(it, savedPlace) }
+    }
+
+    private fun syncProgressInternal(
+        respectDelayGuard: Boolean,
+        playing: Boolean = playerState.isPlaying.value
+    ) {
+        // Skip sync if not enough time has passed since playback started
+        // This prevents recording progress for accidental plays or quick skips
+        // Bypassed for explicit pause/stop events
+        if (respectDelayGuard) {
+            val secondsSinceStart = (System.currentTimeMillis() - playbackSessionStartTime) / 1000
+            if (secondsSinceStart < INITIAL_PROGRESS_DELAY_SECONDS) return
+        }
+
+        // Read before anything is launched: another book may be loaded by then.
+        val place = unsavedPlace(playing) ?: return
+        val (bookId, position) = place
+        val number = ++newestSync
+        updateCachedPlace(bookId, position)
+
+        // Save locally on pause/stop as safety net in case API fails or process is killed
+        if (!respectDelayGuard) {
+            downloadManager.saveOfflineProgress(bookId, position)
+            savedPlace = place
+        }
+
         serviceScope.launch {
-            playerState.currentAudiobook.value?.let { book ->
-                val position = playerState.currentPosition.value.toInt()
-                val totalDuration = playerState.duration.value.toInt()
-
-                // Skip sync if near the end of the book
-                if (ProgressPolicy.isNearEnd(position.toLong(), totalDuration.toLong())) {
-                    return@launch
-                }
-
-                // Skip sync if not enough time has passed since playback started
-                // This prevents recording progress for accidental plays or quick skips
-                // Bypassed for explicit pause/stop events
-                if (respectDelayGuard) {
-                    val secondsSinceStart = (System.currentTimeMillis() - playbackSessionStartTime) / 1000
-                    if (secondsSinceStart < INITIAL_PROGRESS_DELAY_SECONDS) {
-                        return@launch
-                    }
-                }
-
-                // Save locally on pause/stop as safety net in case API fails or process is killed
-                if (!respectDelayGuard) {
-                    downloadManager.saveOfflineProgress(book.id, position)
-                }
-
-                val session = authRepository.currentSession()
-                val hasServerIt = try {
-                    OneAccount.run(session) {
-                        api.updateProgress(
-                            book.id,
-                            ProgressUpdateRequest(
-                                position = position,
-                                completed = 0,
-                                state = if (playerState.isPlaying.value) "playing" else "paused"
-                            )
+            val session = authRepository.currentSession()
+            val hasServerIt = try {
+                OneAccount.run(session) {
+                    api.updateProgress(
+                        bookId,
+                        ProgressUpdateRequest(
+                            position = position,
+                            completed = 0,
+                            state = if (playing) "playing" else "paused"
                         )
-                    }.isSuccessful
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.w("AudioPlaybackService", "Progress sync failed", e)
-                    false
-                }
+                    )
+                }.isSuccessful
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("AudioPlaybackService", "Progress sync failed", e)
+                false
+            }
+            // A newer place was saved or sent meanwhile: this answer must not touch it.
+            if (number != newestSync) return@launch
+            // Writing the queue takes a while, and this comes every 10 seconds offline
+            withContext(Dispatchers.IO) {
                 // The queue is that of whoever is signed in now.
-                if (authRepository.getAccountKeySync() != session?.account) return@launch
+                if (authRepository.getAccountKeySync() != session?.account) return@withContext
                 if (hasServerIt) {
-                    downloadManager.clearPendingProgress(book.id)
+                    downloadManager.onPlaceSaved(bookId, position)
                 } else if (respectDelayGuard) {
                     // Not saved before it was sent, see above
-                    downloadManager.saveOfflineProgress(book.id, position)
+                    downloadManager.saveOfflineProgress(bookId, position)
                 }
             }
+            if (number == newestSync) savedPlace = place
         }
+    }
+
+    /** Android Auto starts a book from its cached copy when the server doesn't answer. */
+    private fun updateCachedPlace(audiobookId: Int, position: Int) {
+        val book = audiobookCache[audiobookId] ?: return
+        val progress = book.progress?.copy(position = position) ?: Progress(position = position, completed = 0)
+        audiobookCache[audiobookId] = book.copy(progress = progress)
+    }
+
+    /** Save without blocking: in the queue, which WorkManager sends. It survives service death. */
+    private fun queueUnsavedPlace() {
+        val place = unsavedPlace() ?: return
+        downloadManager.saveOfflineProgress(place.audiobookId, place.position)
+        savedPlace = place
     }
 
     private fun syncPendingProgress() {
@@ -1619,7 +1771,9 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
      */
     private fun handlePlaybackEnded(endPositionSeconds: Long) {
         val book = playerState.currentAudiobook.value ?: return
+        playerState.updatePosition(endPositionSeconds)
         if (ProgressPolicy.shouldMarkFinished(endPositionSeconds, book.duration)) {
+            savedPlace = SavedPlace(book.id, endPositionSeconds.toInt(), playing = false)
             markFinished(book)
         } else {
             android.util.Log.w(
@@ -1633,7 +1787,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
     private fun markFinished(book: Audiobook) {
         serviceScope.launch {
             try {
-                api.markFinished(book.id, ProgressUpdateRequest(0, 1, "stopped"))
+                pendingProgressReplayer.finish(book.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1734,7 +1888,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
                         response.body?.byteStream()?.use { inputStream ->
                             currentCoverBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
                             // Update notification with the new bitmap
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            withContext(Dispatchers.Main) {
                                 updateNotification()
                             }
                         }
@@ -1754,15 +1908,19 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
      * the position isn't left in an offline queue that logout then clears.
      */
     override suspend fun stopForLogout(syncFinalPosition: Boolean) {
-        val book = playerState.currentAudiobook.value
-        val position = (player?.currentPosition ?: 0L) / 1000
-        val worthSaving = book != null && position > 0 && !ProgressPolicy.isNearEnd(position, playerState.duration.value)
-        if (worthSaving && !syncFinalPosition) {
-            downloadManager.saveOfflineProgress(book!!.id, position.toInt())
-        } else if (worthSaving) {
-            kotlinx.coroutines.withTimeoutOrNull(5_000) {
+        player?.takeIf { it.isPlaying }?.let { playerState.updatePosition(it.currentPosition / 1000) }
+        val place = unsavedPlace(playing = false)
+        if (!syncFinalPosition) {
+            place?.let { downloadManager.saveOfflineProgress(it.audiobookId, it.position) }
+        } else {
+            withTimeoutOrNull(5_000) {
                 try {
-                    api.updateProgress(book!!.id, ProgressUpdateRequest(position.toInt(), 0, "stopped"))
+                    if (place != null) {
+                        val answer = api.updateProgress(place.audiobookId, ProgressUpdateRequest(place.position, 0, "stopped"))
+                        if (answer.isSuccessful) downloadManager.onPlaceSaved(place.audiobookId, place.position)
+                    }
+                    // What was saved here only is gone after logout.
+                    if (pendingProgressReplayer.hasWaiting()) pendingProgressReplayer.replayAll()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1782,6 +1940,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         mediaLibrarySession?.release()
         mediaLibrarySession = null
         progressSyncJob?.cancel()
+        resumeJob?.cancel()
         positionUpdateJob?.cancel()
         sleepTimerJob?.cancel()
         pauseTimeoutJob?.cancel()
@@ -1820,13 +1979,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         // Persist progress without blocking: save locally, then let WorkManager
         // push it. runBlocking { api.updateProgress(...) } here ran on the main
         // thread and could ANR the process while OkHttp waited out its timeouts.
-        val book = playerState.currentAudiobook.value
-        val position = playerState.currentPosition.value.toInt()
-        val duration = playerState.duration.value.toInt()
-        if (book != null && position > 0 && (duration == 0 || (duration - position) >= 30)) {
-            downloadManager.saveOfflineProgress(book.id, position)
-            ProgressSyncWorker.enqueue(this)
-        }
+        queueUnsavedPlace()
 
         if (isPlaying) {
             // Playing — keep the service alive (super will keep foreground)
@@ -1854,13 +2007,7 @@ class AudioPlaybackService : MediaLibraryService(), LocalPlayback {
         instance = null
         // Persist progress without blocking the main thread (see onTaskRemoved):
         // save locally, then hand off to WorkManager — it survives service death.
-        val book = playerState.currentAudiobook.value
-        val position = playerState.currentPosition.value.toInt()
-        val duration = playerState.duration.value.toInt()
-        if (book != null && position > 0 && (duration == 0 || (duration - position) >= 30)) {
-            downloadManager.saveOfflineProgress(book.id, position)
-            ProgressSyncWorker.enqueue(this)
-        }
+        queueUnsavedPlace()
         player?.release()
         mediaLibrarySession?.release()
         // Cancel the whole scope — individual job cancels missed sleepTimerJob

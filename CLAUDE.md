@@ -141,6 +141,8 @@ All endpoints defined in `SapphoApi.kt` use relative paths. The base URL is dyna
 
 **Finished mark**: `DELETE /api/audiobooks/{id}/finished` takes it off and answers the place the book is back at. Go through `FinishedMark`, which also brings the offline queue, the downloaded copy and a waiting player in line.
 
+**The place in a book** (`sync/ProgressPolicy.kt`): a live update overwrites whatever the server has, so a player sends one only when it has news (`isNews`), never while it just waits. After a longer pause it asks the server before playing on. What could not be sent waits in the queue of `DownloadManager`, including that a book was finished: report that through `PendingProgressReplayer.finish`. Wherever a place from the server is used, `latestPlace` puts the waiting one next to it.
+
 **Collections others can add to** (`presentation/components/CollectionSharing.kt`): `allow_adds` is the owner's setting, `can_add` and `can_remove` say what this person may do. Older servers omit all three (null): then the owner or an admin may edit.
 
 **Notifications on this phone** (`notifications/`, a switch in Settings, off at first): no push service. `NotificationCheckWorker` asks the server for the newest 20 notifications of the bell every 15 minutes and shows at most one for what is new (`NotificationDigest`), so it works with every server version. `PhoneNotifications` keeps the account it was turned on for and the newest id seen; sign-out forgets both. A check stays with the account it started with, and an expired sign-in never signs anybody out (`QuietAuth`).

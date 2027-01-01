@@ -10,6 +10,7 @@ import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.service.AudioPlaybackService
 import com.sappho.audiobooks.service.PlayerState
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.PendingProgress
 import com.sappho.audiobooks.cast.CastHelper
 import com.sappho.audiobooks.cast.CastManager
 import io.mockk.coEvery
@@ -49,6 +50,7 @@ class PlayerViewModelTest {
     private lateinit var castHelper: CastHelper
     private lateinit var castManager: CastManager
     private lateinit var viewModel: PlayerViewModel
+    private val waiting = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
 
     @Before
     fun setup() {
@@ -62,6 +64,7 @@ class PlayerViewModelTest {
         castManager = mockk(relaxed = true)
 
         every { authRepository.getServerUrlSync() } returns "https://test.com"
+        every { downloadManager.pendingProgress } returns waiting
 
         viewModel = PlayerViewModel(
             application = application,
@@ -235,100 +238,92 @@ class PlayerViewModelTest {
         unmockkObject(AudioPlaybackService.Companion)
     }
 
-    @Test
-    fun `checkForUpdatedProgress seeks service when paused and position differs`() = runTest {
-        // Given - service alive but paused, positions differ by >2s
-        sharedPlayerState.updatePosition(100L)
-        val progress = Progress(position = 200, completed = 0)
-        coEvery { api.getProgress(1) } returns Response.success(progress)
-
-        val mockService = mockk<AudioPlaybackService>(relaxed = true)
-        every { mockService.isCurrentlyPlaying() } returns false
-
+    private fun withService(service: AudioPlaybackService?, block: () -> Unit) {
         mockkObject(AudioPlaybackService.Companion)
-        every { AudioPlaybackService.instance } returns mockService
+        every { AudioPlaybackService.instance } returns service
+        try {
+            block()
+            testDispatcher.scheduler.advanceUntilIdle()
+        } finally {
+            unmockkObject(AudioPlaybackService.Companion)
+        }
+    }
 
-        // When
-        viewModel.checkForUpdatedProgress(1)
+    private fun book(id: Int, progress: Progress? = null) = mockk<Audiobook>(relaxed = true) {
+        every { this@mockk.id } returns id
+        every { this@mockk.progress } returns progress
+        every { coverImage } returns null
+    }
+
+    private fun waitsAt(position: Int) {
+        waiting.value = mapOf(1 to PendingProgress(1, position, timestamp = 1))
+    }
+
+    @Test
+    fun `checkForUpdatedProgress lets a paused service catch up, unless it has another book`() = runTest {
+        val progress = Progress(position = 200, completed = 0)
+        coEvery { api.getProgress(any()) } returns Response.success(progress)
+        sharedPlayerState.updateAudiobook(book(1))
+        val service = mockk<AudioPlaybackService>(relaxed = true)
+        every { service.isCurrentlyPlaying() } returns false
+
+        withService(service) {
+            viewModel.checkForUpdatedProgress(1)
+            viewModel.checkForUpdatedProgress(2)
+        }
+
+        verify(exactly = 1) { service.catchUp(progress) }
+    }
+
+    @Test
+    fun `listening that waits to be sent is not replaced by the server's older place`() = runTest {
+        sharedPlayerState.updatePosition(10_800)
+        waitsAt(10_800)
+        coEvery { api.getProgress(1) } returns Response.success(Progress(position = 3_600, completed = 0))
+
+        withService(null) { viewModel.checkForUpdatedProgress(1) }
+
+        assertThat(sharedPlayerState.currentPosition.value).isEqualTo(10_800L)
+    }
+
+    @Test
+    fun `a book starts at the place that waits to be sent, but a chosen chapter where it starts`() = runTest {
+        waitsAt(10_800)
+        coEvery { api.getAudiobook(1) } returns Response.success(book(1, Progress(position = 3_600, completed = 0)))
+        every { castManager.isCasting() } returns true // no service to start in a unit test
+
+        viewModel.loadAndStartPlayback(1, 0)
+        viewModel.loadAndStartPlayback(1, 1_500)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Then - service should be seeked to server position
-        verify { mockService.seekTo(200L) }
-
-        unmockkObject(AudioPlaybackService.Companion)
+        coVerify { castManager.castAudiobook(any(), any(), any(), 10_800) }
+        coVerify { castManager.castAudiobook(any(), any(), any(), 1_500) }
     }
 
     // --- togglePlayPauseWithGuard tests ---
 
     @Test
-    fun `togglePlayPauseWithGuard pauses immediately even when stale`() = runTest {
-        // Given - service is currently playing (pause should be instant)
-        val mockService = mockk<AudioPlaybackService>(relaxed = true)
-        every { mockService.isCurrentlyPlaying() } returns true
-        every { mockService.togglePlayPause() } returns true
+    fun `togglePlayPauseWithGuard leaves it to a running service`() = runTest {
+        val service = mockk<AudioPlaybackService>(relaxed = true)
+        every { service.togglePlayPause() } returns true
 
-        mockkObject(AudioPlaybackService.Companion)
-        every { AudioPlaybackService.instance } returns mockService
+        withService(service) { viewModel.togglePlayPauseWithGuard(1) }
 
-        // When
-        viewModel.togglePlayPauseWithGuard(1)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then - togglePlayPause called immediately, no API call
-        verify { mockService.togglePlayPause() }
+        verify { service.togglePlayPause() }
         coVerify(exactly = 0) { api.getProgress(any()) }
-
-        unmockkObject(AudioPlaybackService.Companion)
     }
 
     @Test
-    fun `togglePlayPauseWithGuard fetches server progress when stale`() = runTest {
-        // Given - lastActiveTimestamp is 0 (stale), service exists but paused
-        // sharedPlayerState.lastActiveTimestamp defaults to 0L (stale)
-        sharedPlayerState.updatePosition(100L)
-        val progress = Progress(position = 500, completed = 0)
-        coEvery { api.getProgress(1) } returns Response.success(progress)
+    fun `togglePlayPauseWithGuard starts again at the newest place when the service has no book`() = runTest {
+        sharedPlayerState.updatePosition(3_600)
+        coEvery { api.getProgress(1) } returns Response.success(Progress(position = 10_800, completed = 0))
+        coEvery { api.getAudiobook(1) } returns Response.success(book(1))
+        val service = mockk<AudioPlaybackService>(relaxed = true)
+        every { service.togglePlayPause() } returns false
+        every { castManager.isCasting() } returns true // no service to start in a unit test
 
-        val mockService = mockk<AudioPlaybackService>(relaxed = true)
-        every { mockService.isCurrentlyPlaying() } returns false
-        every { mockService.togglePlayPause() } returns true
+        withService(service) { viewModel.togglePlayPauseWithGuard(1) }
 
-        mockkObject(AudioPlaybackService.Companion)
-        every { AudioPlaybackService.instance } returns mockService
-
-        // When
-        viewModel.togglePlayPauseWithGuard(1)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then - should have fetched progress and seeked before toggling
-        coVerify { api.getProgress(1) }
-        verify { mockService.seekTo(500L) }
-        verify { mockService.togglePlayPause() }
-
-        unmockkObject(AudioPlaybackService.Companion)
-    }
-
-    @Test
-    fun `togglePlayPauseWithGuard skips fetch when recently active`() = runTest {
-        // Given - recently active (not stale)
-        sharedPlayerState.updateLastActiveTimestamp() // sets to current time
-        sharedPlayerState.updatePosition(100L)
-
-        val mockService = mockk<AudioPlaybackService>(relaxed = true)
-        every { mockService.isCurrentlyPlaying() } returns false
-        every { mockService.togglePlayPause() } returns true
-
-        mockkObject(AudioPlaybackService.Companion)
-        every { AudioPlaybackService.instance } returns mockService
-
-        // When
-        viewModel.togglePlayPauseWithGuard(1)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then - no API call, toggle directly
-        coVerify(exactly = 0) { api.getProgress(any()) }
-        verify { mockService.togglePlayPause() }
-
-        unmockkObject(AudioPlaybackService.Companion)
+        coVerify { castManager.castAudiobook(any(), any(), any(), 10_800) }
     }
 }

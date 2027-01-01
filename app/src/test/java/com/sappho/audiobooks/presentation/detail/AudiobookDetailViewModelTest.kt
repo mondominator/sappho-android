@@ -9,7 +9,9 @@ import com.sappho.audiobooks.domain.model.Audiobook
 import com.sappho.audiobooks.domain.model.Progress
 import com.sappho.audiobooks.service.PlayerState
 import com.sappho.audiobooks.sync.FinishedMark
+import com.sappho.audiobooks.sync.PendingProgressReplayer
 import com.sappho.audiobooks.download.DownloadManager
+import com.sappho.audiobooks.download.PendingProgress
 import com.sappho.audiobooks.util.NetworkMonitor
 import io.mockk.coEvery
 import io.mockk.every
@@ -44,6 +46,8 @@ class AudiobookDetailViewModelTest {
     private lateinit var downloadManager: DownloadManager
     private lateinit var networkMonitor: NetworkMonitor
     private lateinit var viewModel: AudiobookDetailViewModel
+    private val replayer = mockk<PendingProgressReplayer>(relaxed = true)
+    private val waiting = MutableStateFlow<Map<Int, PendingProgress>>(emptyMap())
 
     @Before
     fun setup() {
@@ -56,6 +60,7 @@ class AudiobookDetailViewModelTest {
         networkMonitor = mockk(relaxed = true)
 
         every { authRepository.getServerUrlSync() } returns "https://test.com"
+        every { downloadManager.pendingProgress } returns waiting
         every { networkMonitor.isOnline } returns MutableStateFlow(true)
         // Default: the book isn't downloaded. loadAudiobook() now seeds from
         // downloaded data first, so the online-path tests need this to be null.
@@ -70,7 +75,8 @@ class AudiobookDetailViewModelTest {
             networkMonitor = networkMonitor,
             downloadFreshnessChecker = io.mockk.mockk(relaxed = true),
             playbackController = io.mockk.mockk(relaxed = true),
-            finishedMark = FinishedMark(api, downloadManager, PlayerState(), io.mockk.mockk(relaxed = true))
+            finishedMark = FinishedMark(api, downloadManager, PlayerState(), io.mockk.mockk(relaxed = true)),
+            pendingProgressReplayer = replayer
         )
     }
 
@@ -285,5 +291,21 @@ class AudiobookDetailViewModelTest {
             fileCount = 1,
             createdAt = "2024-01-01"
         )
+    }
+
+    @Test
+    fun `shows the place that waits to be sent, and reports finished through the queue`() = runTest {
+        val book = mockk<Audiobook>(relaxed = true) { every { id } returns 1 }
+        coEvery { api.getAudiobook(1) } returns Response.success(book)
+        coEvery { api.getProgress(1) } returns Response.success(Progress(position = 3_600, completed = 0))
+        waiting.value = mapOf(1 to PendingProgress(1, 10_800, timestamp = 1))
+
+        viewModel.loadAudiobook(1)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertThat(viewModel.progress.value?.position).isEqualTo(10_800)
+
+        viewModel.markFinished()
+        testDispatcher.scheduler.advanceUntilIdle()
+        io.mockk.coVerify { replayer.finish(1) }
     }
 }
